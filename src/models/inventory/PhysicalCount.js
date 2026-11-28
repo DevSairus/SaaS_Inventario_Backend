@@ -91,6 +91,10 @@ const PhysicalCount = sequelize.define('PhysicalCount', {
     type: DataTypes.TEXT,
     allowNull: true
   },
+  // 'excel' (plantilla con snapshot) | 'live' (se agregan productos en pantalla)
+  count_mode: { type: DataTypes.STRING(10), allowNull: false, defaultValue: 'excel' },
+  // Conteo ciego: quien cuenta no ve la cantidad del sistema.
+  blind: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
   // ---- Totales de resumen, calculados al aplicar (dry_run=false) ----
   total_products: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
   counted_products: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },

@@ -75,6 +75,9 @@ const PhysicalCountItem = sequelize.define('PhysicalCountItem', {
     allowNull: false,
     defaultValue: false
   },
+  // Conteo en línea: cuándo y quién contó (system_qty = stock en ese momento).
+  counted_at: { type: DataTypes.DATE, allowNull: true },
+  counted_by: { type: DataTypes.UUID, allowNull: true },
   created_at: {
     type: DataTypes.DATE,
     defaultValue: DataTypes.NOW

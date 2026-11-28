@@ -535,6 +535,9 @@ const uploadPhysicalCountInner = async (req, res) => {
       include: [{ model: PhysicalCountItem, as: 'items' }]
     });
     if (!count) return res.status(404).json({ success: false, message: 'Sesión de conteo no encontrada' });
+    if (count.count_mode === 'live') {
+      return res.status(400).json({ success: false, message: 'Este es un conteo en línea: se diligencia en pantalla, no con la plantilla de Excel' });
+    }
     if (count.status !== 'open') {
       return res.status(400).json({ success: false, message: `Esta sesión ya está en estado "${count.status}" y no admite una nueva carga` });
     }

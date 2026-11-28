@@ -196,12 +196,14 @@ const getProductKardex = async (req, res) => {
     });
 
     const r2 = (n) => Math.round(n * 100) / 100;
-    let qty = 0;
-    let value = 0;
-    if (!warehouse_id && all.length) {
-      qty = parseFloat(all[0].previous_stock) || 0;
-      value = qty * (parseFloat(all[0].unit_cost) || parseFloat(product.average_cost) || 0);
-    }
+    // Saldo sin documento (stock que ningún movimiento explica, p. ej. datos
+    // migrados): arranca el kardex antes del primer movimiento, en la bodega
+    // del producto. Mismo criterio que el kardex general (inventoryReport).
+    const { undocumentedBalance } = require('../../services/inventory/inventoryReport.service');
+    const undoc = await undocumentedBalance(tenant_id, product);
+    const undocHere = !warehouse_id || warehouse_id === undoc.warehouse_id;
+    let qty = undocHere ? undoc.qty : 0;
+    let value = undocHere ? undoc.value : 0;
     let opening = start_date ? null : { qty: r2(qty), value: r2(value) };
     const inRange = [];
     const totals = { in_qty: 0, in_value: 0, out_qty: 0, out_value: 0 };
@@ -321,6 +323,9 @@ const getProductKardex = async (req, res) => {
         },
         summary: {
           total_movements: inRange.length,
+          // Parte del saldo que no tiene movimiento de soporte (0 si todo cuadra).
+          undocumented_qty: undocHere ? undoc.qty : 0,
+          undocumented_value: undocHere ? undoc.value : 0,
           opening_qty: opening.qty,
           opening_value: opening.value,
           total_entradas: totals.in_qty,
