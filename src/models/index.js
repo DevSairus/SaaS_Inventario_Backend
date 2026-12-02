@@ -1199,6 +1199,37 @@ ToolEvent.belongsTo(Project, { foreignKey: 'project_id', as: 'project' });
 ToolEvent.belongsTo(ToolAssignment, { foreignKey: 'assignment_id', as: 'assignment' });
 ToolEvent.belongsTo(User, { foreignKey: 'created_by', as: 'creator' });
 
+// Consultorio oftálmico (models/ophthalmic/OphthalmicModels.js). Se carga AQUÍ,
+// antes de registerTenantSchemaHooks: un modelo definido después (cargado
+// solo desde su servicio) no recibe el getter de schema y sus queries van a
+// `public` en vez del schema del tenant.
+const Ophthalmic = require('./ophthalmic/OphthalmicModels');
+Ophthalmic.OcAppointment.belongsTo(User, { foreignKey: 'professional_id', as: 'professional', constraints: false });
+Ophthalmic.OcAppointment.belongsTo(Branch, { foreignKey: 'branch_id', as: 'branch', constraints: false });
+Ophthalmic.OcPatient.belongsTo(Customer, { foreignKey: 'customer_id', as: 'customer', constraints: false });
+Ophthalmic.OcProfessional.belongsTo(User, { foreignKey: 'user_id', as: 'user', constraints: false });
+Ophthalmic.OcEncounter.belongsTo(User, { foreignKey: 'professional_id', as: 'professional', constraints: false });
+Ophthalmic.OcEncounter.belongsTo(Branch, { foreignKey: 'branch_id', as: 'branch', constraints: false });
+Ophthalmic.OcExamOrder.belongsTo(User, { foreignKey: 'ordered_by', as: 'orderer', constraints: false });
+Ophthalmic.OcTariff.belongsTo(Product, { foreignKey: 'product_id', as: 'product', constraints: false });
+Ophthalmic.OcCharge.belongsTo(Sale, { foreignKey: 'sale_id', as: 'sale', constraints: false });
+Ophthalmic.OcCharge.belongsTo(Customer, { foreignKey: 'customer_id', as: 'customer', constraints: false });
+// Óptica (models/ophthalmic/OpticalModels.js): mismo motivo, antes de los hooks.
+const Optical = require('./ophthalmic/OpticalModels');
+Optical.OoOrder.belongsTo(Ophthalmic.OcPatient, { foreignKey: 'patient_id', as: 'patient', constraints: false });
+Optical.OoOrder.belongsTo(Customer, { foreignKey: 'customer_id', as: 'customer', constraints: false });
+Optical.OoOrder.belongsTo(Supplier, { foreignKey: 'lab_supplier_id', as: 'lab', constraints: false });
+Optical.OoOrder.belongsTo(Product, { foreignKey: 'frame_product_id', as: 'frame', constraints: false });
+Optical.OoOrder.belongsTo(Ophthalmic.OcPrescription, { foreignKey: 'prescription_id', as: 'prescription', constraints: false });
+Optical.OoProductProfile.belongsTo(Product, { foreignKey: 'product_id', as: 'product', constraints: false });
+Product.hasOne(Optical.OoProductProfile, { foreignKey: 'product_id', as: 'optical_profile', constraints: false });
+Optical.OoLabProfile.belongsTo(Supplier, { foreignKey: 'supplier_id', as: 'supplier', constraints: false });
+Optical.OoIncident.belongsTo(Ophthalmic.OcPatient, { foreignKey: 'patient_id', as: 'patient', constraints: false });
+Optical.OoIncident.belongsTo(Optical.OoOrder, { foreignKey: 'order_id', as: 'order', constraints: false });
+Optical.OoIncident.belongsTo(Supplier, { foreignKey: 'lab_supplier_id', as: 'lab', constraints: false });
+Optical.OoIncident.belongsTo(Product, { foreignKey: 'product_id', as: 'product', constraints: false });
+Optical.OoIncident.belongsTo(User, { foreignKey: 'responsible_user_id', as: 'responsible', constraints: false });
+
 // Debe correr DESPUÉS de que todos los modelos/asociaciones ya se registraron
 // en sequelize.models -- de lo contrario los hooks no se agregan a ninguno.
 // Sin esto, tenantMiddleware marca el schema del tenant en el contexto pero
@@ -1210,6 +1241,9 @@ require('../services/accounting/projectAccounting.service').registerProjectMater
 registerTenantSchemaHooks(sequelize);
 
 module.exports = {
+  // Consultorio oftálmico (attachments.controller.js los busca por nombre)
+  OcExamOrder: Ophthalmic.OcExamOrder,
+  OoIncident: Optical.OoIncident,
   sequelize,
   VehicleOwner,
   VehicleRuntSnapshot,

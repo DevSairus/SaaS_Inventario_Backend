@@ -6,6 +6,7 @@ const { MODULES_BY_KEY } = require('../config/modules.catalog');
  * ❗ 403 = autenticado, con tenant válido, pero su plan no incluye el módulo
  */
 const requireModule = (moduleKey) => {
+  const keys = Array.isArray(moduleKey) ? moduleKey : [moduleKey];
   return async (req, res, next) => {
     if (req.is_super_admin) {
       return next();
@@ -21,13 +22,13 @@ const requireModule = (moduleKey) => {
     try {
       const modules = await getEffectiveModulesForTenantId(req.tenant_id);
 
-      if (!modules.includes(moduleKey)) {
-        const label = MODULES_BY_KEY[moduleKey]?.label || moduleKey;
+      if (!keys.some((k) => modules.includes(k))) {
+        const label = keys.map((k) => MODULES_BY_KEY[k]?.label || k).join('" o "');
         return res.status(403).json({
           success: false,
           code: 'MODULE_NOT_INCLUDED',
           message: `Tu plan no incluye el módulo "${label}". Contáctanos para activarlo.`,
-          module: moduleKey,
+          module: keys.length === 1 ? keys[0] : keys,
         });
       }
 
@@ -43,4 +44,7 @@ const requireModule = (moduleKey) => {
   };
 };
 
-module.exports = { requireModule };
+/** Basta con CUALQUIERA de los módulos (ej. Herramientas: Proyectos o Consultorio). */
+const requireAnyModule = (moduleKeys) => requireModule(moduleKeys);
+
+module.exports = { requireModule, requireAnyModule };

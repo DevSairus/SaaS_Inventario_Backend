@@ -88,6 +88,29 @@ const PERMISSIONS = [
   // ── Herramientas ──
   { key: 'tools.manage', group: 'Herramientas', label: 'Registrar herramientas, mantenimientos, calibraciones y bajas', roles: [...MGMT, 'warehouse_keeper', 'inventory_lead'] },
   { key: 'tools.assign', group: 'Herramientas', label: 'Entregar y recibir herramientas (actas)', roles: [...MGMT, 'warehouse_keeper', 'inventory_lead'] },
+  // ── Consultorio oftálmico ──
+  // `module`: el permiso solo aparece en Roles y permisos de las empresas que
+  // tienen ese módulo (tenantPermissions.service.js#getMatrix).
+  // Historia clínica, fórmula y anulación: solo admin y técnico por defecto
+  // (el rol que usan optómetras y oftalmólogos). Leer la historia clínica es
+  // un permiso aparte de la agenda y la caja; firmar exige además perfil
+  // profesional (Fase 2).
+  { key: 'ophthalmic.settings', module: 'ophthalmic_clinic', group: 'Consultorio oftálmico', label: 'Configurar el consultorio de la sede', hint: 'Tipo de prestador, código REPS, servicios habilitados, profesional responsable y facturación en salud.', roles: MGMT },
+  { key: 'ophthalmic.patients.write', module: 'ophthalmic_clinic', group: 'Consultorio oftálmico', label: 'Crear y editar pacientes', roles: [...MGMT, 'seller', 'technician', 'user'] },
+  { key: 'ophthalmic.appointments.write', module: 'ophthalmic_clinic', group: 'Consultorio oftálmico', label: 'Agendar, reprogramar y cancelar citas', roles: [...MGMT, 'seller', 'technician', 'user'] },
+  { key: 'ophthalmic.clinical.read', module: 'ophthalmic_clinic', group: 'Consultorio oftálmico', label: 'Ver historias clínicas', hint: 'Dato sensible: cada lectura queda en la auditoría.', roles: ['admin', 'technician'] },
+  { key: 'ophthalmic.clinical.write', module: 'ophthalmic_clinic', group: 'Consultorio oftálmico', label: 'Registrar atenciones e historia clínica', hint: 'Firmar exige además perfil profesional (optómetra u oftalmólogo con registro).', roles: ['admin', 'technician'] },
+  { key: 'ophthalmic.prescriptions.write', module: 'ophthalmic_clinic', group: 'Consultorio oftálmico', label: 'Emitir fórmulas', hint: 'Solo las firma un profesional con registro.', roles: ['admin', 'technician'] },
+  { key: 'ophthalmic.clinical.annul', module: 'ophthalmic_clinic', group: 'Consultorio oftálmico', label: 'Anular documentos clínicos', hint: 'La historia clínica no se edita ni se borra: se anula con motivo y queda la versión anterior.', roles: ['admin'] },
+  { key: 'ophthalmic.billing', module: 'ophthalmic_clinic', group: 'Consultorio oftálmico', label: 'Cobrar y facturar consultas', hint: 'Particular, copago y cuota moderadora.', roles: [...MGMT, 'accountant', 'seller', 'user'] },
+  { key: 'ophthalmic.rips', module: 'ophthalmic_clinic', group: 'Consultorio oftálmico', label: 'RIPS, contratos con pagadores y radicación', roles: [...MGMT, 'accountant'] },
+  // ── Óptica ──
+  { key: 'optical.catalog', module: 'ophthalmic_optical', group: 'Óptica', label: 'Configurar el catálogo de monturas y lentes', roles: [...MGMT, 'warehouse_keeper', 'inventory_lead'] },
+  { key: 'optical.orders.write', module: 'ophthalmic_optical', group: 'Óptica', label: 'Cotizar y crear pedidos de gafas', roles: [...MGMT, 'seller', 'technician', 'user'] },
+  { key: 'optical.lab_purchases', module: 'ophthalmic_optical', group: 'Óptica', label: 'Pedir al laboratorio y recibir', hint: 'Incluye los certificados de capacidad de producción de los laboratorios proveedores.', roles: [...MGMT, 'warehouse_keeper', 'inventory_lead'] },
+  { key: 'optical.qc', module: 'ophthalmic_optical', group: 'Óptica', label: 'Control de calidad contra la fórmula', roles: [...MGMT, 'technician'] },
+  { key: 'optical.delivery', module: 'ophthalmic_optical', group: 'Óptica', label: 'Entregar gafas (acta de entrega)', roles: [...MGMT, 'technician', 'seller'] },
+  { key: 'optical.warranty', module: 'ophthalmic_optical', group: 'Óptica', label: 'Garantías, quejas e incidentes', roles: MGMT },
   // ── Documentos ──
   { key: 'attachments.write', group: 'Documentos', label: 'Adjuntar soportes (PDF, XML, fotos)', roles: ALL.filter((r) => r !== 'viewer') },
   { key: 'attachments.delete', group: 'Documentos', label: 'Eliminar adjuntos', roles: MGMT },

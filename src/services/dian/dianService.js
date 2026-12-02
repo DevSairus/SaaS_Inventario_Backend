@@ -276,6 +276,16 @@ async function sendInvoiceToDian(sale, tenant) {
       aiu = { object: sale.aiu_object || '' };
     }
 
+    // Factura electrónica en salud del consultorio oftálmico (Fase 6): el
+    // cobro dejó los datos en oc_charges.health_snapshot. El código del ítem
+    // de la consulta es el CUPS (como en el ejemplo oficial de MinSalud).
+    const health = await require('../ophthalmic/healthInvoice.service').forSale(sale);
+    if (health?.cups) {
+      items = items.map((it) => (it.product_id === health.product_id
+        ? { ...(it.get ? it.get({ plain: true }) : it), product_sku: health.cups, unspsc_code: null }
+        : it));
+    }
+
     // Usar dian-kit para generar y firmar el XML
     const { signedXml, cufe } = await dianKit.createInvoice(tenant, {
       invoiceNumber,
@@ -283,6 +293,7 @@ async function sendInvoiceToDian(sale, tenant) {
       resolution,
       sale,
       aiu,
+      health,
     });
 
     // Enviar a DIAN
@@ -320,6 +331,16 @@ async function sendInvoiceToDian(sale, tenant) {
     });
 
     logger.info(`[DIAN] Factura ${invoiceNumber} — Status: ${dianStatus} | CUFE: ${cufe.substring(0, 16)}...`);
+
+    // Factura en salud del consultorio (Fase 6): con la factura aceptada se
+    // genera el RIPS y, si la empresa lo activa (o está en simulación), se
+    // envía al MUV. No bloquea: lo que falle queda en la bandeja RIPS.
+    if (accepted && health) {
+      setImmediate(() => {
+        require('../ophthalmic/muv.service').autoAfterInvoice(tenant.id, sale.id, sale.created_by || null)
+          .catch((e) => logger.warn(`[RIPS] ${invoiceNumber}: ${e.message}`));
+      });
+    }
 
     // Envío del PDF+XML al comprador — obligatorio para todo documento
     // electrónico aceptado (Resolución 000042/2020). No bloquea la

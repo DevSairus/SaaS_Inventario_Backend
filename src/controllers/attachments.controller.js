@@ -28,6 +28,11 @@ const ENTITIES = {
   sale: { model: 'Sale', label: 'venta' },
   payment_batch: { model: 'PaymentBatch', label: 'lote de pago', readPermission: 'payments.schedule' },
   supplier: { model: 'Supplier', label: 'proveedor', roles: SUPPLIER_DOC_ROLES },
+  // Resultado de una ayuda diagnóstica del consultorio: dato de salud, solo lo
+  // ve quien puede leer la historia clínica.
+  oc_exam_order: { model: 'OcExamOrder', label: 'orden de examen', readPermission: 'ophthalmic.clinical.read' },
+  // Evidencia de un caso de posventa de la óptica (fotos, reporte al INVIMA).
+  oo_incident: { model: 'OoIncident', label: 'caso de posventa', readPermission: 'optical.warranty' },
 };
 const OWN_DELETE_WINDOW_MS = 24 * 60 * 60 * 1000;
 

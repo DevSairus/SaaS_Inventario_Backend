@@ -37,6 +37,14 @@ const MODULES_CATALOG = [
   // desde Excel con reserva y estado de resultados por obra. Usa Tesorería
   // (gastos) cuando está activa, pero no depende de ella.
   { key: 'projects', label: 'Proyectos', dependsOn: ['sales', 'inventory'], reserved: false },
+  // Consultorio oftálmico (optometría u oftalmología) -- pacientes, agenda,
+  // historia clínica, fórmula, cobro de la consulta y, cuando aplica, RIPS.
+  // Ver "00 - Documentación/Módulo_Consultorio_Oftálmico_para_Pitbox_diseño_funcional_y_normativo.md".
+  { key: 'ophthalmic_clinic', label: 'Consultorio oftálmico', dependsOn: ['sales', 'inventory'], reserved: false },
+  // Óptica del consultorio: catálogo de monturas y lentes, pedido de gafas a
+  // partir de la fórmula, compra al laboratorio, control de calidad, entrega y
+  // garantía. Las compras viven en 'inventory' (no hay módulo de compras aparte).
+  { key: 'ophthalmic_optical', label: 'Óptica', dependsOn: ['ophthalmic_clinic', 'inventory'], reserved: false },
 ];
 
 const MODULES_BY_KEY = MODULES_CATALOG.reduce((acc, m) => {

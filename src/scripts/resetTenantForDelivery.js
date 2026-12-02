@@ -204,6 +204,10 @@ async function resetTenantForDelivery(sequelize, tenant, decisions, { execute = 
       report.null_out.push({ ...op, rows });
     }
 
+    // Registros clínicos del consultorio: el trigger oc_forbid_change solo
+    // deja borrarlos con esta variable (migración 2026113003).
+    if (execute) await sequelize.query("SELECT set_config('pitbox.allow_clinical_delete', 'on', true)", { transaction });
+
     for (const table of deleteOrder) {
       const [[{ count }]] = await sequelize.query(
         `SELECT count(*) FROM "${schemaName}"."${table}"`,

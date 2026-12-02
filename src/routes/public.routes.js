@@ -19,6 +19,24 @@ const { getPublicPosts, getPublicPostBySlug } = require('../controllers/public/b
 const { getPublicOrderListPdf } = require('../controllers/inventory/orderLists.controller');
 const approvalsCtrl = require('../controllers/approvals.controller');
 
+// GET /api/public/optical/:token
+// Seguimiento del pedido de gafas (Fase 5 del consultorio). Solo estado,
+// fechas y sede: nunca la fórmula ni datos clínicos.
+router.get('/optical/:token', vehiclePortalLimiter, require('../controllers/ophthalmic/optical.controller').publicTracking);
+
+// Agendamiento de citas en línea del consultorio (/citas/:slug en el frontend).
+const ocBooking = require('../controllers/ophthalmic/onlineBooking.controller');
+// Catálogo DIVIPOLA (dato público) para el municipio del paciente nuevo.
+router.get('/divipola', vehiclePortalLimiter, (req, res) => {
+  const { DIVIPOLA_DEPARTMENTS, DIVIPOLA_CITIES } = require('../data/divipola-colombia');
+  res.set('Cache-Control', 'public, max-age=86400').json({ success: true, data: { departments: DIVIPOLA_DEPARTMENTS, cities: DIVIPOLA_CITIES } });
+});
+router.get('/ophthalmic-appointments/:token', vehiclePortalLimiter, ocBooking.publicStatus);
+router.post('/ophthalmic-appointments/:token/cancel', appointmentBookingLimiter, ocBooking.publicCancel);
+router.get('/ophthalmic/:slug', vehiclePortalLimiter, ocBooking.publicInfo);
+router.get('/ophthalmic/:slug/:branchId/availability', vehiclePortalLimiter, ocBooking.publicAvailability);
+router.post('/ophthalmic/:slug/:branchId/appointments', appointmentBookingLimiter, ocBooking.publicBook);
+
 // GET /api/public/work-orders/:token
 // El cliente consulta el estado de su OT con el token compartido por WhatsApp.
 router.get('/work-orders/:token', getPublicOrder);

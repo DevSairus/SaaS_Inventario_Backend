@@ -32,6 +32,9 @@ const ALWAYS_KEEP = [
   'chart_of_accounts', 'account_mappings',
   // Cotizador solar: parámetros de precios de la empresa
   'solar_settings',
+  // Consultorio oftálmico: datos del prestador por sede (REPS, responsable)
+  'oc_settings', 'oc_professionals', 'oc_tariffs', 'oo_settings', 'oo_lab_profiles', 'oo_product_profiles',
+  'oc_payer_contracts', 'oc_rips_config', 'oc_clinical_templates', 'oc_rda_config',
   // CRM: definiciones/plantillas, no las interacciones ni oportunidades
   'crm_message_templates', 'crm_pipeline_stages', 'crm_loss_reasons', 'crm_automation_rules',
   'customer_tags',
@@ -55,6 +58,11 @@ const ALWAYS_KEEP = [
 
 // Tablas transaccionales/operativas que SIEMPRE se borran.
 const ALWAYS_WIPE = [
+  // Consultorio oftálmico: pacientes y citas
+  'oc_patients', 'oc_appointments', 'oc_encounters', 'oc_clinical_records',
+  'oc_prescriptions', 'oc_exam_orders', 'oc_document_annulments', 'oc_charges',
+  'oo_orders', 'oo_qc_inspections', 'oo_deliveries', 'oo_incidents', 'oc_rx_reminders',
+  'oc_rips_documents', 'oc_glosas', 'oc_rda_documents', 'oc_patient_statements',
   // Ventas
   'sales', 'sale_items', 'sale_diagnosis_marks',
   // Taller

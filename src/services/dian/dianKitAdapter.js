@@ -776,7 +776,7 @@ async function createDocumentWithItemCodes(kit, kind, input, items, extraPatch) 
   });
 }
 
-async function createInvoice(tenant, { invoiceNumber, items, resolution, customer, sale, documentType, aiu }) {
+async function createInvoice(tenant, { invoiceNumber, items, resolution, customer, sale, documentType, aiu, health }) {
   const kit = getKit(tenant);
   const cfg = tenant.dian_config || {};
 
@@ -816,7 +816,24 @@ async function createInvoice(tenant, { invoiceNumber, items, resolution, custome
   };
 
   const discountPatch = applyGlobalDiscount(input, sale);
-  const patches = [aiu ? (xml) => patchAiuXml(xml, aiu) : null, discountPatch].filter(Boolean);
+
+  // Factura electrónica en salud (consultorio oftálmico, Res. 948 de 2026):
+  // periodo de la atención y pagos moderadores en el input (PrepaidAmount y
+  // PayableAmount entran en el CUFE); extensión de salud, tipo de operación
+  // y PrepaidPayment por parche antes de firmar. Ver
+  // services/ophthalmic/healthInvoice.service.js.
+  let healthPatch = null;
+  if (health) {
+    const day = new Date(`${health.period}T12:00:00Z`);
+    input.period = { startDate: day, endDate: day };
+    if (health.prepaidTotal > 0) {
+      const lmt = input.legalMonetaryTotal;
+      lmt.prepaidAmount = Math.min(health.prepaidTotal, lmt.payableAmount);
+      lmt.payableAmount = Math.round((lmt.payableAmount - lmt.prepaidAmount) * 100) / 100;
+    }
+    healthPatch = (xml) => require('../ophthalmic/healthInvoice.service').patchXml(xml, health);
+  }
+  const patches = [aiu ? (xml) => patchAiuXml(xml, aiu) : null, discountPatch, healthPatch].filter(Boolean);
   const result = await createDocumentWithItemCodes(
     kit, 'invoice', input, items,
     patches.length ? (xml) => patches.reduce((acc, patch) => patch(acc), xml) : null
@@ -1849,7 +1866,65 @@ async function callRemoteDianService(baseUrls, path, body) {
   }, logger);
 }
 
+/**
+ * AttachedDocument (contenedor DIAN) de una factura ya validada: la factura
+ * firmada + el ApplicationResponse de la DIAN, firmado por el emisor. Es lo
+ * que pide el MUV de MinSalud en `xmlFevFile` (manual API Docker FEV-RIPS).
+ * Las partes (emisor y adquirente) se copian de la propia factura.
+ *
+ * MEJOR ESFUERZO: estructura según el anexo técnico de la DIAN (contenedor
+ * de factura electrónica); validar con el MUV en pruebas antes de producción.
+ */
+async function buildAttachedDocument(tenant, { signedInvoiceXml, applicationResponseXml, invoiceNumber, cufe, validatedAt }) {
+  const { signXml } = require('@dian-kit/core');
+  const { withSimulation } = require('./dianSimulation');
+  const kit = getKit(withSimulation(tenant));
+  const pick = (xml, re) => (xml.match(re) || [])[1] || '';
+  const supplierTax = pick(signedInvoiceXml, /<cac:AccountingSupplierParty>[\s\S]*?(<cac:PartyTaxScheme>[\s\S]*?<\/cac:PartyTaxScheme>)/);
+  const customerTax = pick(signedInvoiceXml, /<cac:AccountingCustomerParty>[\s\S]*?(<cac:PartyTaxScheme>[\s\S]*?<\/cac:PartyTaxScheme>)/);
+  const profileExecution = pick(signedInvoiceXml, /<cbc:ProfileExecutionID>([^<]*)<\/cbc:ProfileExecutionID>/) || '2';
+  const issueDate = pick(signedInvoiceXml, /<cbc:IssueDate>([^<]*)<\/cbc:IssueDate>/);
+  const when = new Date(validatedAt || Date.now());
+  const local = new Date(when.getTime() - 5 * 3600 * 1000).toISOString();
+  const day = local.slice(0, 10);
+  const time = `${local.slice(11, 19)}-05:00`;
+  const cdata = (s) => `<![CDATA[${String(s).replace(/^<\?xml[^>]*\?>\s*/, '').replace(/]]>/g, ']]]]><![CDATA[>')}]]>`;
+  const xml = '<?xml version="1.0" encoding="UTF-8" standalone="no"?>'
+    + '<AttachedDocument xmlns="urn:oasis:names:specification:ubl:schema:xsd:AttachedDocument-2"'
+    + ' xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"'
+    + ' xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2"'
+    + ' xmlns:ccts="urn:un:unece:uncefact:data:specification:CoreComponentTypeSchemaModule:2"'
+    + ' xmlns:ds="http://www.w3.org/2000/09/xmldsig#"'
+    + ' xmlns:ext="urn:oasis:names:specification:ubl:schema:xsd:CommonExtensionComponents-2"'
+    + ' xmlns:xades="http://uri.etsi.org/01903/v1.3.2#" xmlns:xades141="http://uri.etsi.org/01903/v1.4.1#">'
+    + '<ext:UBLExtensions><ext:UBLExtension><ext:ExtensionContent><!--FIRMA DIGITAL XAdES-BES AQUÍ--></ext:ExtensionContent></ext:UBLExtension></ext:UBLExtensions>'
+    + '<cbc:UBLVersionID>UBL 2.1</cbc:UBLVersionID>'
+    + '<cbc:CustomizationID>Documentos adjuntos</cbc:CustomizationID>'
+    + '<cbc:ProfileID>Factura Electrónica de Venta</cbc:ProfileID>'
+    + `<cbc:ProfileExecutionID>${escXml(profileExecution)}</cbc:ProfileExecutionID>`
+    + `<cbc:ID>${escXml(invoiceNumber)}</cbc:ID>`
+    + `<cbc:IssueDate>${day}</cbc:IssueDate><cbc:IssueTime>${time}</cbc:IssueTime>`
+    + '<cbc:DocumentType>Contenedor de Factura Electrónica</cbc:DocumentType>'
+    + `<cbc:ParentDocumentID>${escXml(invoiceNumber)}</cbc:ParentDocumentID>`
+    + `<cac:SenderParty>${supplierTax}</cac:SenderParty>`
+    + `<cac:ReceiverParty>${customerTax}</cac:ReceiverParty>`
+    + '<cac:Attachment><cac:ExternalReference><cbc:MimeCode>text/xml</cbc:MimeCode><cbc:EncodingCode>UTF-8</cbc:EncodingCode>'
+    + `<cbc:Description>${cdata(signedInvoiceXml)}</cbc:Description></cac:ExternalReference></cac:Attachment>`
+    + '<cac:ParentDocumentLineReference><cbc:LineID>1</cbc:LineID><cac:DocumentReference>'
+    + `<cbc:ID>${escXml(invoiceNumber)}</cbc:ID><cbc:UUID schemeName="CUFE-SHA384">${escXml(cufe)}</cbc:UUID>`
+    + `<cbc:IssueDate>${escXml(issueDate || day)}</cbc:IssueDate><cbc:DocumentType>ApplicationResponse</cbc:DocumentType>`
+    + '<cac:Attachment><cac:ExternalReference><cbc:MimeCode>text/xml</cbc:MimeCode><cbc:EncodingCode>UTF-8</cbc:EncodingCode>'
+    + `<cbc:Description>${cdata(applicationResponseXml)}</cbc:Description></cac:ExternalReference></cac:Attachment>`
+    + '<cac:ResultOfVerification><cbc:ValidatorID>Unidad Especial Dirección de Impuestos y Aduanas Nacionales</cbc:ValidatorID>'
+    + `<cbc:ValidationResultCode>02</cbc:ValidationResultCode><cbc:ValidationDate>${day}</cbc:ValidationDate><cbc:ValidationTime>${time}</cbc:ValidationTime>`
+    + '</cac:ResultOfVerification></cac:DocumentReference></cac:ParentDocumentLineReference>'
+    + '</AttachedDocument>';
+  const { signedXml } = await signXml({ xml, certificate: kit.config.certificateData, signingTime: when });
+  return signedXml;
+}
+
 module.exports = {
+  buildAttachedDocument,
   applyGlobalDiscount,
   buildLegalMonetaryTotal,
   getKit,

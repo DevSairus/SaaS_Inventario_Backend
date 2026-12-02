@@ -42,6 +42,26 @@ const JOBS = [
     },
   },
   {
+    // Consultorio oftálmico: recordatorio por WhatsApp de las citas de mañana
+    // (solo sedes con "recordatorio automático" y plantilla aprobada).
+    name: 'ophthalmic-appointment-reminders',
+    schedule: '20 9 * * *', // 9:20am hora Colombia
+    run: async () => {
+      const { runAutoReminders } = require('../services/ophthalmic/appointments.service');
+      return runAutoReminders();
+    },
+  },
+  {
+    // Consultorio oftálmico (Fase 5): recordatorio de control cuando la
+    // fórmula está por vencer (sedes con "recordatorio de control automático").
+    name: 'ophthalmic-rx-control-reminders',
+    schedule: '25 9 * * *', // 9:25am hora Colombia
+    run: async () => {
+      const { runAuto } = require('../services/ophthalmic/rxReminders.service');
+      return runAuto();
+    },
+  },
+  {
     name: 'radian-deadlines',
     // Dos veces al día -- el plazo de 3 días hábiles se cuenta desde el
     // 032, así que una sola corrida diaria a las 8am podía dejar hasta 20

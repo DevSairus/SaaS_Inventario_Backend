@@ -10,6 +10,7 @@
 // pone el token del documento en ese {{1}}.
 
 const APPOINTMENT_VARS = ['nombre del cliente', 'fecha y hora de la cita', 'placa'];
+const OC_APPOINTMENT_VARS = ['nombre del paciente', 'fecha y hora de la cita', 'sede'];
 
 const EVENTS = Object.freeze({
   quote_ot: {
@@ -64,6 +65,16 @@ const EVENTS = Object.freeze({
   appointment_recordatorio: { group: 'Citas', label: 'Recordatorio de cita', bodyVars: APPOINTMENT_VARS, path: null },
   appointment_reagendamiento: { group: 'Citas', label: 'Cita reagendada', bodyVars: APPOINTMENT_VARS, path: null },
   appointment_cancelacion: { group: 'Citas', label: 'Cita cancelada', bodyVars: APPOINTMENT_VARS, path: null },
+  // Consultorio oftálmico (services/ophthalmic/appointments.service.js).
+  // `module`: solo se ofrece a las empresas que tienen ese módulo.
+  oc_appointment_confirmacion: { group: 'Consultorio', module: 'ophthalmic_clinic', label: 'Cita confirmada', bodyVars: OC_APPOINTMENT_VARS, path: null },
+  oc_appointment_recordatorio: { group: 'Consultorio', module: 'ophthalmic_clinic', label: 'Recordatorio de cita (también el automático del día anterior)', bodyVars: OC_APPOINTMENT_VARS, path: null },
+  oc_appointment_reagendamiento: { group: 'Consultorio', module: 'ophthalmic_clinic', label: 'Cita reagendada', bodyVars: OC_APPOINTMENT_VARS, path: null },
+  oc_appointment_agendada: { group: 'Consultorio', module: 'ophthalmic_clinic', label: 'Cita agendada en línea por el paciente', bodyVars: OC_APPOINTMENT_VARS, path: null },
+  oc_appointment_cancelacion: { group: 'Consultorio', module: 'ophthalmic_clinic', label: 'Cita cancelada', bodyVars: OC_APPOINTMENT_VARS, path: null },
+  // Fase 5 (services/ophthalmic/rxReminders.service.js y opticalAftersales.service.js).
+  oc_rx_control: { group: 'Consultorio', module: 'ophthalmic_clinic', label: 'Recordatorio de control (la fórmula está por vencer)', bodyVars: ['nombre del paciente', 'fecha de vencimiento de la fórmula', 'sede'], path: null },
+  oo_order_ready: { group: 'Óptica', module: 'ophthalmic_optical', label: 'Tus gafas están listas', bodyVars: ['nombre del paciente', 'número del pedido', 'sede'], path: '/gafas/' },
 });
 
 function httpError(status, message) {
@@ -144,7 +155,12 @@ async function listEventTemplates(tenant) {
     where: { tenant_id: tenant.id, status: 'APPROVED' },
     order: [['name', 'ASC']],
   });
-  return Object.entries(EVENTS).map(([key, spec]) => ({
+  let modules = null;
+  if (Object.values(EVENTS).some((e) => e.module)) {
+    const { getEffectiveModulesForTenantId } = require('./moduleAccess');
+    modules = await getEffectiveModulesForTenantId(tenant.id);
+  }
+  return Object.entries(EVENTS).filter(([, spec]) => !spec.module || modules.includes(spec.module)).map(([key, spec]) => ({
     key,
     group: spec.group,
     label: spec.label,

@@ -15,7 +15,7 @@ const { withAdvisoryLockBlocking } = require('./utils/advisoryLock');
 const { authMiddleware, checkRole } = require('./middleware/auth');
 const { tenantMiddleware } = require('./middleware/tenant');
 const { branchMiddleware } = require('./middleware/branch');
-const { requireModule } = require('./middleware/checkModule');
+const { requireModule, requireAnyModule } = require('./middleware/checkModule');
 const { generalLimiter, authLimiter } = require('./middleware/rateLimiter');
 
 // Cargar asociaciones de modelos (debe ejecutarse antes de cualquier ruta)
@@ -340,8 +340,13 @@ app.use('/api/inventory/supplier-returns',     authMiddleware, tenantMiddleware,
 app.use('/api/inventory/transfers',            authMiddleware, tenantMiddleware, branchMiddleware, requireModule('inventory'), transfersRoutes);
 app.use('/api/inventory/internal-consumptions',authMiddleware, tenantMiddleware, branchMiddleware, requireModule('inventory'), internalConsumptionsRoutes);
 app.use('/api/projects',                       authMiddleware, tenantMiddleware, branchMiddleware, requireModule('projects'), projectsRoutes);
-app.use('/api/tools',                          authMiddleware, tenantMiddleware, requireModule('projects'), toolsRoutes);
+// Herramientas: Proyectos, y equipos diagnósticos del consultorio oftálmico (Fase 5).
+app.use('/api/tools',                          authMiddleware, tenantMiddleware, requireAnyModule(['projects', 'ophthalmic_clinic']), toolsRoutes);
 app.use('/api/solar',                          authMiddleware, tenantMiddleware, branchMiddleware, requireModule('projects'), solarRoutes);
+// Consultorio oftálmico (Fase 0: configuración por sede). Ver routes/ophthalmic/ophthalmic.routes.js.
+app.use('/api/ophthalmic',                     authMiddleware, tenantMiddleware, branchMiddleware, requireModule('ophthalmic_clinic'), require('./routes/ophthalmic/ophthalmic.routes'));
+// Óptica del consultorio (Fase 4). Ver routes/ophthalmic/optical.routes.js.
+app.use('/api/optical',                        authMiddleware, tenantMiddleware, branchMiddleware, requireModule('ophthalmic_optical'), require('./routes/ophthalmic/optical.routes'));
 
 // ── Ventas (genéricas — después de las específicas) ──
 app.use('/api/sales',                          authMiddleware, tenantMiddleware, branchMiddleware, salesRoutes);

@@ -52,12 +52,21 @@ async function allowedKeys(tenantId, role) {
   }).map((p) => p.key);
 }
 
-/** Matriz completa para la pantalla de Roles y permisos. */
+/**
+ * Matriz completa para la pantalla de Roles y permisos. Los permisos marcados
+ * con `module` solo salen si la empresa tiene ese módulo.
+ */
 async function getMatrix(tenantId) {
   const overrides = await loadOverrides(tenantId);
+  let visible = PERMISSIONS;
+  if (PERMISSIONS.some((p) => p.module)) {
+    const { getEffectiveModulesForTenantId } = require('./moduleAccess');
+    const modules = tenantId ? await getEffectiveModulesForTenantId(tenantId) : [];
+    visible = PERMISSIONS.filter((p) => !p.module || modules.includes(p.module));
+  }
   return {
     roles: TENANT_ROLES.map((r) => ({ key: r, label: ROLE_LABELS[r] })),
-    permissions: PERMISSIONS.map((p) => ({
+    permissions: visible.map((p) => ({
       key: p.key,
       group: p.group,
       label: p.label,
