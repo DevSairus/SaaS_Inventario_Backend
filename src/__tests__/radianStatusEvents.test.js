@@ -73,3 +73,16 @@ describe('GetStatusEvent: respuestas sin eventos y fragmento útil', () => {
     expect(out).toMatch(/<cbc:ID>1<\/cbc:ID>/);
   });
 });
+
+test('respuesta real sin eventos (2026-12-02): ApplicationResponse de la DIAN sin DocumentResponse', () => {
+  const { isEmptyEventList } = require('../services/radian/radianStatusEvents');
+  const xml = '<?xml version="1.0" encoding="utf-8" standalone="no"?><ApplicationResponse xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2" xmlns="urn:oasis:names:specification:ubl:schema:xsd:ApplicationResponse-2">'
+    + '<cbc:UBLVersionID>UBL 2.1</cbc:UBLVersionID><cbc:CustomizationID>1</cbc:CustomizationID><cbc:ProfileID>DIAN 2.1</cbc:ProfileID><cbc:ID>50047662</cbc:ID>'
+    + '<cbc:UUID schemeID="1" schemeName="CUDE-SHA384">13c35d6010c6a5a1054bd266dd6df998591a0195a1e0faab0dc1aac1c034c21a737fe791693ae18ef60047836a5caa01</cbc:UUID>'
+    + '<cbc:IssueDate>2026-12-02</cbc:IssueDate><cbc:IssueTime>06:18:20-05:00</cbc:IssueTime>'
+    + '<cac:SenderParty><cac:PartyTaxScheme><cbc:CompanyID schemeID="4" schemeName="31">800197268</cbc:CompanyID></cac:PartyTaxScheme></cac:SenderParty>'
+    + '</ApplicationResponse>';
+  expect(parseStatusEventXml(xml, 'abc')).toEqual([]);
+  expect(isEmptyEventList(xml)).toBe(true);
+  expect(isEmptyEventList('<x/>')).toBe(false);
+});

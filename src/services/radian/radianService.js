@@ -438,9 +438,10 @@ async function syncSaleEventsFromDian(saleId, tenantId, userId = null) {
     return { found: false, message: response?.message || 'La DIAN no devolvió eventos para esta factura.', events: [], applied: [], skipped: [] };
   }
 
-  const { parseStatusEventXml, otherResponses, stripExtensions } = require('./radianStatusEvents');
+  const { parseStatusEventXml, otherResponses, stripExtensions, isEmptyEventList } = require('./radianStatusEvents');
   const events = parseStatusEventXml(response.xml, sale.cufe);
   const others = events.length ? [] : otherResponses(response.xml);
+  const noEvents = !events.length && isEmptyEventList(response.xml);
   const applied = [];
   const skipped = [];
   const note = 'Registrado automáticamente desde la DIAN (GetStatusEvent)';
@@ -485,11 +486,12 @@ async function syncSaleEventsFromDian(saleId, tenantId, userId = null) {
     applied,
     skipped,
     dian_responses: others,
+    no_events: noEvents,
   };
   // Formato de respuesta aún sin verificar con todos los casos: si no se
   // reconoció ningún evento, se devuelve la respuesta SIN la firma (lo que
   // importa viene después de UBLExtensions) para diagnosticarla.
-  if (!events.length) {
+  if (!events.length && !noEvents) {
     result.xmlSample = stripExtensions(response.xml).slice(0, 20000);
     logger.warn(`[RADIAN] GetStatusEvent sin eventos reconocidos para ${sale.dian_invoice_number}: ${JSON.stringify(others).slice(0, 300)} ${result.xmlSample.slice(0, 1500)}`);
   }

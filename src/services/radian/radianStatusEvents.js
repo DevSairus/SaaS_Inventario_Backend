@@ -120,4 +120,22 @@ function parseStatusEventXml(xml, invoiceCufe) {
   return events;
 }
 
-module.exports = { parseStatusEventXml, otherResponses, stripExtensions };
+/**
+ * La factura no tiene eventos: la DIAN responde con su propio
+ * ApplicationResponse de la consulta (ID, CUDE, fecha, SenderParty = DIAN)
+ * pero SIN ningún cac:DocumentResponse. Verificado con una respuesta real
+ * (2026-12-02, factura a crédito sin eventos del cliente).
+ */
+function isEmptyEventList(xml) {
+  if (!xml) return false;
+  let doc;
+  try {
+    doc = new DOMParser().parseFromString(String(xml), 'text/xml');
+  } catch {
+    return false;
+  }
+  const root = doc.documentElement;
+  return Boolean(root && root.localName === 'ApplicationResponse' && descendants(doc, 'DocumentResponse').length === 0);
+}
+
+module.exports = { parseStatusEventXml, otherResponses, stripExtensions, isEmptyEventList };
