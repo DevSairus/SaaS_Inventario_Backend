@@ -28,6 +28,7 @@ jest.mock('../services/meta/metaClient', () => ({
   debugToken: jest.fn(),
   listWabaPhoneNumbers: jest.fn(),
   requestCoexistenceSync: jest.fn(),
+  subscribeAppToWaba: jest.fn(),
   getMediaUrl: jest.fn(),
   downloadMedia: jest.fn(),
 }));
@@ -124,7 +125,8 @@ describe('connectWithToken', () => {
     await waCloud.connectWithToken({ tenantId: TENANT_ID, accessToken: 'tok', wabaId: WABA_ID, phoneNumberId: PHONE_ID });
 
     expect(row.update.mock.calls[0][0].wa_coexistence).toBe(true);
-    expect(metaClient.requestCoexistenceSync).toHaveBeenCalledTimes(1);
+    expect(metaClient.requestCoexistenceSync.mock.calls.map(([args]) => args.syncType))
+      .toEqual(['smb_app_state_sync', 'history']);
   });
 
   it('marca como NO permanente el token de un número de prueba', async () => {

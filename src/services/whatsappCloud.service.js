@@ -82,6 +82,40 @@ function isOnBusinessApp(ownedNumber, requested) {
   return !!requested && ownedNumber?.is_on_biz_app === true;
 }
 
+// En coexistencia Meta puede devolver solo el waba_id: el número se toma de la
+// WABA autorizada, y si hay más de un candidato no se adivina.
+function pickWabaNumber(numbers, phoneNumberId) {
+  if (phoneNumberId) return numbers.find((p) => String(p.id) === String(phoneNumberId));
+  const onApp = numbers.filter((p) => p.is_on_biz_app === true);
+  const candidates = onApp.length ? onApp : numbers;
+  if (candidates.length > 1) {
+    throw httpError(409, 'La cuenta de WhatsApp tiene varios números: indica el Phone Number ID y vuelve a autorizar');
+  }
+  return candidates[0];
+}
+
+/**
+ * Pide contactos e historial. Meta acepta cada uno una sola vez y en las 24 h
+ * siguientes al onboarding; por eso la App ya debe estar suscrita y la config
+ * guardada. El fallo de uno no impide pedir el otro.
+ */
+async function startCoexistenceSync({ config, phoneNumberId, accessToken }) {
+  const errors = [];
+  for (const syncType of ['smb_app_state_sync', 'history']) {
+    try {
+      await metaClient.requestCoexistenceSync({ phoneNumberId, accessToken, syncType });
+      if (syncType === 'history') await config.update({ wa_history_synced_at: new Date() });
+    } catch (err) {
+      const message = err.response?.data?.error?.message || err.message;
+      logger.warn(`[WA Cloud] Sync coexistencia ${syncType}: ${message}`);
+      errors.push(`${syncType}: ${message}`);
+    }
+  }
+  if (errors.length) {
+    await config.update({ last_error: `Sync coexistencia: ${errors.join(' | ')}`.slice(0, 500) });
+  }
+}
+
 /**
  * Completa Embedded Signup: guarda WABA + phone_number_id + token cifrado.
  */
@@ -89,7 +123,7 @@ async function completeEmbeddedSignup({
   tenantId,
   code,
   wabaId,
-  phoneNumberId,
+  phoneNumberId: requestedPhoneNumberId,
   displayPhone,
   coexistence = true,
 }) {
@@ -99,8 +133,8 @@ async function completeEmbeddedSignup({
     err.status = 400;
     throw err;
   }
-  if (!code || !wabaId || !phoneNumberId) {
-    const err = new Error('Faltan code, waba_id o phone_number_id');
+  if (!code || !wabaId) {
+    const err = new Error('Faltan code o waba_id');
     err.status = 400;
     throw err;
   }
@@ -122,12 +156,13 @@ async function completeEmbeddedSignup({
   // Embedded Signup -- no basta con que la llamada a Meta responda 200,
   // tiene que aparecer en la lista de números del WABA.
   const wabaPhoneNumbers = await metaClient.listWabaPhoneNumbers(wabaId, access_token);
-  const ownedNumber = wabaPhoneNumbers.find((p) => String(p.id) === String(phoneNumberId));
+  const ownedNumber = pickWabaNumber(wabaPhoneNumbers, requestedPhoneNumberId);
   if (!ownedNumber) {
     const err = new Error('El número de teléfono indicado no pertenece al WABA autorizado en este inicio de sesión con Meta');
     err.status = 403;
     throw err;
   }
+  const phoneNumberId = String(ownedNumber.id);
   const display = ownedNumber.display_phone_number || displayPhone || null;
   const realCoexistence = isOnBusinessApp(ownedNumber, coexistence);
 
@@ -149,6 +184,8 @@ async function completeEmbeddedSignup({
     throw err;
   }
 
+  await metaClient.subscribeAppToWaba(wabaId, access_token);
+
   const [config] = await TenantMetaConfig.findOrCreate({ where: { tenant_id: tenantId } });
   await config.update({
     provider_mode: config.provider_mode || 'own',
@@ -166,25 +203,12 @@ async function completeEmbeddedSignup({
     wa_history_synced_at: null,
   });
 
-  // Sync de coexistencia: best-effort dentro de 24h
-  if (realCoexistence) {
-    try {
-      await metaClient.requestCoexistenceSync({
-        phoneNumberId,
-        accessToken: access_token,
-        syncType: 'smb_app_state_sync',
-      });
-      await config.update({ wa_history_synced_at: new Date() });
-    } catch (err) {
-      logger.warn('[WA Cloud] Sync coexistencia diferido:', err.response?.data || err.message);
-      await config.update({
-        last_error: `Sync coexistencia: ${err.response?.data?.error?.message || err.message}`.slice(0, 500),
-      });
-    }
-  }
-
+  // La limpieza va antes: podría borrar chats vacíos que esté creando el historial.
   const tenant = await Tenant.findByPk(tenantId);
   await purgeDemoConversations({ tenantId, schemaName: tenant?.schema_name });
+  if (realCoexistence) {
+    await startCoexistenceSync({ config, phoneNumberId, accessToken: access_token });
+  }
 
   return {
     own_waba_id: config.own_waba_id,
@@ -263,6 +287,8 @@ async function connectWithToken({
     throw err;
   }
 
+  await metaClient.subscribeAppToWaba(wabaId, accessToken);
+
   const isPermanent = tokenSource === 'system_user' && (tokenInfo ? tokenInfo.never_expires : true);
   const realCoexistence = isOnBusinessApp(ownedNumber, coexistence);
 
@@ -284,21 +310,11 @@ async function connectWithToken({
     last_error: null,
   });
 
-  if (realCoexistence) {
-    try {
-      await metaClient.requestCoexistenceSync({
-        phoneNumberId,
-        accessToken,
-        syncType: 'smb_app_state_sync',
-      });
-      await config.update({ wa_history_synced_at: new Date() });
-    } catch (err) {
-      logger.warn('[WA Cloud] Sync coexistencia diferido:', err.response?.data || err.message);
-    }
-  }
-
   const tenant = await Tenant.findByPk(tenantId);
   await purgeDemoConversations({ tenantId, schemaName: tenant?.schema_name });
+  if (realCoexistence) {
+    await startCoexistenceSync({ config, phoneNumberId, accessToken });
+  }
 
   return {
     own_waba_id: config.own_waba_id,
@@ -717,7 +733,93 @@ function extractInboundText(message) {
     };
   }
 
+  if (message.type === 'media_placeholder') {
+    return { type: 'media_placeholder', body: MEDIA_LABELS.document, mediaId: null };
+  }
+
   return { type: message.type || 'unknown', body: `[${message.type || 'media'}]`, mediaId: null };
+}
+
+const HISTORY_STATUS = { DELIVERED: 'delivered', READ: 'read', PLAYED: 'read', ERROR: 'failed' };
+
+async function importHistoryThread({ tenant, businessPhone, thread }) {
+  const phone = String(thread.context?.wa_id || thread.id || '');
+  if (!/^\d+$/.test(phone)) {
+    logger.warn('[WA Cloud] Historial: hilo sin teléfono, se omite');
+    return;
+  }
+  const messages = [...new Map((thread.messages || []).filter((m) => m.id).map((m) => [m.id, m])).values()];
+  if (!messages.length) return;
+
+  const conv = await findOrCreateConversation({
+    tenantId: tenant.id, schemaName: tenant.schema_name, phone, inbound: true,
+  });
+
+  const run = async () => {
+    const { WaConversation, WaMessage } = require('../models');
+    const existing = await WaMessage.findAll({
+      where: { tenant_id: tenant.id, meta_message_id: { [Op.in]: messages.map((m) => m.id) } },
+      attributes: ['meta_message_id'],
+      raw: true,
+    });
+    const known = new Set(existing.map((m) => m.meta_message_id));
+    const rows = messages.filter((m) => !known.has(m.id)).map((m) => {
+      const out = String(m.from || '').replace(/\D/g, '') === businessPhone;
+      const { type, body } = extractInboundText(m);
+      return {
+        tenant_id: tenant.id,
+        conversation_id: conv.id,
+        direction: out ? 'out' : 'in',
+        type,
+        body,
+        meta_message_id: m.id,
+        status: out ? (HISTORY_STATUS[m.history_context?.status] || 'sent') : 'received',
+        source: 'history',
+        raw_payload: m,
+        created_at: new Date(Number(m.timestamp) * 1000),
+      };
+    });
+    if (!rows.length) return;
+    await WaMessage.bulkCreate(rows);
+
+    // Sin tocar unread_count ni last_inbound_at: un mensaje viejo no es nuevo
+    // ni abre la ventana de 24 h de Cloud API.
+    const lastAt = new Date(Math.max(...rows.map((r) => r.created_at.getTime())));
+    await WaConversation.update({ last_message_at: lastAt }, {
+      where: {
+        id: conv.id,
+        tenant_id: tenant.id,
+        last_message_at: { [Op.or]: [null, { [Op.lt]: lastAt }] },
+      },
+    });
+  };
+  await (tenant.schema_name ? runWithTenantSchema(tenant.schema_name, run) : run());
+}
+
+/** Importa el historial que Meta envía por webhook tras activar la coexistencia. */
+async function ingestHistory({ phoneNumberId, businessPhone, history }) {
+  const tenantConfig = await resolverTenantByPhoneNumberId(phoneNumberId);
+  if (!tenantConfig) {
+    logger.warn(`[WA Cloud] Historial sin tenant para phone_number_id=${phoneNumberId}`);
+    return;
+  }
+  const tenant = await Tenant.findByPk(tenantConfig.tenant_id);
+  if (!tenant) return;
+
+  const business = String(businessPhone || '').replace(/\D/g, '');
+  for (const chunk of history || []) {
+    if (chunk.errors?.length) {
+      const message = chunk.errors.map((e) => e.message || e.title || e.code).join(' | ');
+      await tenantConfig.update({ last_error: `Historial de WhatsApp: ${message}`.slice(0, 500) });
+    }
+    for (const thread of chunk.threads || []) {
+      try {
+        await importHistoryThread({ tenant, businessPhone: business, thread });
+      } catch (err) {
+        logger.error(`[WA Cloud] Error importando hilo del historial: ${err.message}`);
+      }
+    }
+  }
 }
 
 /**
@@ -1108,6 +1210,7 @@ module.exports = {
   sendTemplateFromTenant,
   sendTextFromTenant,
   ingestInboundWhatsApp,
+  ingestHistory,
   updateMessageStatus,
   disconnectWhatsApp,
   resolverTenantByPhoneNumberId,

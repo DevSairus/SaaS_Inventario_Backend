@@ -503,16 +503,23 @@ async function markMessageRead({ phoneNumberId, accessToken, metaMessageId }) {
  * tras onboarding). Docs: smb_app_state_sync + history.
  */
 async function requestCoexistenceSync({ phoneNumberId, accessToken, syncType = 'smb_app_state_sync' }) {
-  // Endpoint puede variar por versión; se documenta y se llama de forma
-  // tolerante — si Meta rechaza, el caller registra last_error.
   const { data } = await axios.post(
     `${GRAPH_BASE_URL}/${phoneNumberId}/smb_app_data`,
     { messaging_product: 'whatsapp', sync_type: syncType },
     {
       headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
       timeout: 20000,
-      validateStatus: (s) => s < 500,
     }
+  );
+  return data;
+}
+
+/** Suscribe la App a los webhooks de la WABA; sin esto no llegan mensajes. */
+async function subscribeAppToWaba(wabaId, accessToken) {
+  const { data } = await axios.post(
+    `${GRAPH_BASE_URL}/${wabaId}/subscribed_apps`,
+    {},
+    { headers: { Authorization: `Bearer ${accessToken}` }, timeout: 20000 }
   );
   return data;
 }
@@ -537,6 +544,7 @@ module.exports = {
   sendWhatsAppMedia,
   listWabaMessageTemplates,
   requestCoexistenceSync,
+  subscribeAppToWaba,
   debugToken,
   getMediaUrl,
   downloadMedia,
