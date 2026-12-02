@@ -49,3 +49,27 @@ describe('parseStatusEventXml', () => {
     expect(parseStatusEventXml('no es xml', CUFE)).toEqual([]);
   });
 });
+
+describe('GetStatusEvent: respuestas sin eventos y fragmento útil', () => {
+  const { otherResponses, stripExtensions } = require('../services/radian/radianStatusEvents');
+  const head = '<ApplicationResponse xmlns="urn:oasis:names:specification:ubl:schema:xsd:ApplicationResponse-2" xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2" xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2" xmlns:ext="urn:oasis:names:specification:ubl:schema:xsd:CommonExtensionComponents-2" xmlns:ds="http://www.w3.org/2000/09/xmldsig#">'
+    + '<ext:UBLExtensions><ext:UBLExtension><ext:ExtensionContent><ds:Signature Id="x"><ds:SignedInfo>FIRMA_LARGA</ds:SignedInfo></ds:Signature></ext:ExtensionContent></ext:UBLExtension></ext:UBLExtensions>';
+
+  test('sin eventos: devuelve lo que dice la DIAN', () => {
+    const xml = `${head}<cbc:ID>1</cbc:ID><cac:DocumentResponse><cac:Response><cbc:ResponseCode>0</cbc:ResponseCode><cbc:Description>No se encontraron eventos</cbc:Description></cac:Response></cac:DocumentResponse></ApplicationResponse>`;
+    expect(parseStatusEventXml(xml, 'abc')).toEqual([]);
+    expect(otherResponses(xml)).toEqual([{ code: '0', description: 'No se encontraron eventos' }]);
+  });
+
+  test('código sin cero inicial se reconoce', () => {
+    const cude = 'a'.repeat(96);
+    const xml = `${head}<cac:DocumentResponse><cac:Response><cbc:ResponseCode>32</cbc:ResponseCode><cbc:Description>Recibo</cbc:Description></cac:Response><cac:DocumentReference><cbc:ID>RB-1</cbc:ID><cbc:UUID>${cude}</cbc:UUID><cbc:IssueDate>2026-12-01</cbc:IssueDate><cbc:IssueTime>10:00:00-05:00</cbc:IssueTime></cac:DocumentReference></cac:DocumentResponse></ApplicationResponse>`;
+    expect(parseStatusEventXml(xml, 'abc')[0]).toMatchObject({ code: '032', number: 'RB-1', cude });
+  });
+
+  test('el fragmento omite la firma', () => {
+    const out = stripExtensions(`${head}<cbc:ID>1</cbc:ID></ApplicationResponse>`);
+    expect(out).not.toMatch(/FIRMA_LARGA/);
+    expect(out).toMatch(/<cbc:ID>1<\/cbc:ID>/);
+  });
+});

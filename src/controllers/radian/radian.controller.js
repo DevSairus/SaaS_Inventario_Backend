@@ -142,7 +142,9 @@ const syncSaleEvents = async (req, res) => {
     if (!result.found) message = result.message;
     else if (result.applied.length) message = `Registrado desde la DIAN: ${result.applied.join(', ')}`;
     else if (result.events.length) message = 'La DIAN no reporta eventos nuevos del cliente para esta factura';
-    else message = 'La DIAN respondió, pero no se reconocieron eventos en la respuesta';
+    else if (result.dian_responses?.length) {
+      message = `La DIAN no reporta eventos del cliente para esta factura (${result.dian_responses.map((r) => [r.code, r.description].filter(Boolean).join(' ')).join('; ')})`;
+    } else message = 'La DIAN respondió, pero no se reconocieron eventos en la respuesta';
     ok(res, { data: result, message });
   } catch (e) {
     logger.error('[RADIAN] Error syncSaleEvents:', e);

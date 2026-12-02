@@ -39,6 +39,36 @@ function toIsoDateTime(date, time) {
 
 const isCude = (v) => /^[0-9a-f]{96}$/i.test(v || '');
 
+// '32' → '032' (algunas respuestas omiten el cero inicial).
+const normCode = (c) => (/^\d{2,3}$/.test(c) ? c.padStart(3, '0') : c);
+
+/**
+ * Lo útil de la respuesta para mostrarla: sin UBLExtensions (DianExtensions y
+ * la firma digital, que ocupan los primeros miles de caracteres).
+ */
+function stripExtensions(xml) {
+  return String(xml || '')
+    .replace(/<ext:UBLExtensions[\s\S]*?<\/ext:UBLExtensions>/, '<!-- UBLExtensions (firma) omitidas -->')
+    .replace(/<ds:Signature[\s\S]*?<\/ds:Signature>/g, '<!-- firma omitida -->');
+}
+
+/**
+ * Respuestas del ApplicationResponse que NO son eventos RADIAN (p. ej. la
+ * DIAN contestando que la factura no tiene eventos): código y descripción.
+ */
+function otherResponses(xml) {
+  if (!xml) return [];
+  let doc;
+  try {
+    doc = new DOMParser().parseFromString(String(xml), 'text/xml');
+  } catch {
+    return [];
+  }
+  return descendants(doc, 'Response')
+    .map((r) => ({ code: normCode(text(child(r, 'ResponseCode'))), description: text(child(r, 'Description')) }))
+    .filter((r) => !RADIAN_CODES.has(r.code) && (r.code || r.description));
+}
+
 /**
  * @param {string} xml - ApplicationResponse decodificado de XmlBase64Bytes
  * @param {string} invoiceCufe - CUFE de la factura consultada
@@ -57,7 +87,7 @@ function parseStatusEventXml(xml, invoiceCufe) {
 
   for (const dr of descendants(doc, 'DocumentResponse')) {
     const response = child(dr, 'Response');
-    const code = text(child(response, 'ResponseCode'));
+    const code = normCode(text(child(response, 'ResponseCode')));
     if (!RADIAN_CODES.has(code)) continue;
     const ref = child(dr, 'DocumentReference');
 
@@ -90,4 +120,4 @@ function parseStatusEventXml(xml, invoiceCufe) {
   return events;
 }
 
-module.exports = { parseStatusEventXml };
+module.exports = { parseStatusEventXml, otherResponses, stripExtensions };
