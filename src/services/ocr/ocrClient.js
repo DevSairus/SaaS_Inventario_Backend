@@ -20,10 +20,12 @@ function isConfigured() {
 
 /**
  * Extrae el texto de un PDF o imagen.
- * @param {{ buffer: Buffer, filename: string, mimeType: string, documentId?: string }} file
+ * @param {{ buffer: Buffer, filename: string, mimeType: string, documentId?: string, maxPages?: number }} file
+ *   maxPages: páginas a procesar (el RUT solo necesita la hoja 1). Un servicio OCR
+ *   anterior a este campo lo ignora y procesa todas.
  * @returns {Promise<{ text: string, method: string, quality: number, pages: number, warnings: string[] }>}
  */
-async function extractText({ buffer, filename, mimeType, documentId = 'pitbox' }) {
+async function extractText({ buffer, filename, mimeType, documentId = 'pitbox', maxPages }) {
   if (!isConfigured()) throw httpError(503, 'La lectura de facturas no está disponible en este momento: ingresa los datos a mano');
   // Railway entrega el dominio sin esquema: si falta, se asume https
   const base = process.env.OCR_SERVICE_URL.trim().replace(/\/+$/, '');
@@ -33,7 +35,7 @@ async function extractText({ buffer, filename, mimeType, documentId = 'pitbox' }
     res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Internal-Key': process.env.OCR_INTERNAL_KEY },
-      body: JSON.stringify({ document_id: String(documentId).slice(0, 100), filename: String(filename || 'archivo').slice(0, 255), content_base64: buffer.toString('base64'), mime_type: mimeType }),
+      body: JSON.stringify({ document_id: String(documentId).slice(0, 100), filename: String(filename || 'archivo').slice(0, 255), content_base64: buffer.toString('base64'), mime_type: mimeType, ...(maxPages ? { max_pages: maxPages } : {}) }),
       signal: AbortSignal.timeout(Number(process.env.OCR_TIMEOUT_MS) || 100000),
     });
   } catch (error) {

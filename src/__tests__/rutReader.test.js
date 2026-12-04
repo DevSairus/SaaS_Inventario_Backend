@@ -154,3 +154,61 @@ describe('rutReader.mapRutToCustomer', () => {
     });
   });
 });
+
+// RUT escaneado: texto como lo entrega Tesseract (etiquetas con coma, bordes
+// como |, NIT pegado y DV mal leído, fila de códigos ilegible). Datos ficticios.
+const RUT_SCAN = `DIAN
+Formulario del Registro Único Tributario
+2. Concepto
+2 ] Actualización
+5. Número de Identificación Tributaria (NIT) 6. DV | 12. Dirección seccional 14. Buzón electrónico
+90145678 9| 4, |tmuestos de Cali Y 5 |
+IDENTIFICACIÓN
+24, Tipo de contribuyente 25, Tipo de documento 26. Número de Identificacióh,— Y
+Persona jurídica 1
+Lugar de expedición 28. País 29, Departamento 30. Ciudag/Meñicipio
+31. Primer apellido 32. Segundo apellido 33, Primer nombre /7| 34:01:65 nombres
+35, Razón social
+MOTOS DEL PACÍFICO DE PRUEBA S.A.S.
+36. Nombre comercial 37 Sigla:
+|
+UBICACIÓN
+38. País 39, Departamento y C 40. Ciudad/Municipio
+COLOMBIA 1 6 9 |Valle del Cauca 7 6 |Cali 001
+41. Dirección principal
+CR1 23 49 BRR PRUEBA
+42. Correo electrónico ventas@motospacifico-prueba.co v Ll
+43. Código postal 44, Teléfond 1 3043540 2 2 1|45. Teléfono 2 6023334455
+CLASIFICACIÓN
+46. Código 47. Fecha inicio actividad 48. Código 49Í Fechá inicio áctididad 50. Código 1 2 51. Código establecimientos
+[4.5 4 1J]202 3,0 2,0 4|||3 o 9431202300 1] | | | | 4
+Y, \Responsabilidades, Calidades y Atributos
+1 2 3 4 5 6 7 8 oN 10 1 «412 1141516781920 222 23 24 25 26
+so.cegols [7 |1ol1 als ála alg sje als] | | | | | |
+05- Impto. renta y compl. régimen ordinar-. 52.-Facturador-electrónico
+07- Retención en la fuente a título de rent 5 -/Informante de Beneficiarios Finales
+13- Gran contribuyente
+42- Obligado a llevar contabilidad
+48 - Impuesto sobre las ventas - IVA,
+Usuai Exportadores
+Página Hoja 2
+90145678 9|4 Impuestos de Cali`;
+
+describe('rutReader.parseRutText (RUT escaneado, Tesseract)', () => {
+  it('empresa: etiquetas con coma, NIT con DV calculado, responsabilidades por descripción', () => {
+    const r = parseRutText(RUT_SCAN);
+    expect(r).toMatchObject({
+      tipo_contribuyente: 'persona_juridica', razon_social: 'MOTOS DEL PACÍFICO DE PRUEBA S.A.S.', nombre_completo: null,
+      nit: '901456789', actividad_principal_ciiu: '4541', telefono_1: '3043540221', telefono_2: '6023334455',
+      departamento_codigo: '76', municipio_codigo: '001', direccion: 'CR1 23 49 BRR PRUEBA', correo: 'ventas@motospacifico-prueba.co',
+    });
+    expect(r.responsabilidades).toEqual(['05', '07', '13', '42', '48', '52', '55']);
+    const { customer, warnings } = mapRutToCustomer(r);
+    expect(customer).toMatchObject({
+      customer_type: 'company', document_type: '31', tax_id: '901456789', full_name: 'MOTOS DEL PACÍFICO DE PRUEBA S.A.S.',
+      city: 'Cali', state: 'Valle del Cauca', city_code: '76001', retention_config: { withholding_agent: true },
+    });
+    // El DV leído (4) no cuadra: se calcula y se avisa.
+    expect(warnings.join(' ')).toMatch(/no se leyó con claridad/);
+  });
+});
