@@ -178,6 +178,14 @@ async function procesarWhatsAppEntry(entry) {
       }
     }
 
+    if (field === 'history') {
+      await waCloud.ingestHistory({
+        phoneNumberId,
+        businessPhone: metadata.display_phone_number,
+        history: value.history,
+      });
+    }
+
     // Coexistencia: mensajes enviados desde WhatsApp Business App
     if (field === 'smb_message_echoes' || value.message_echoes) {
       const echoes = value.message_echoes || value.messages || [];
