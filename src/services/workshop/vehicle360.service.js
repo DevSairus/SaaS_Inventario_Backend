@@ -12,7 +12,7 @@ const { Op } = require('sequelize');
 const {
   Vehicle, Customer, WorkOrder, WorkOrderItem, User, Sale, WorkshopAppointment,
   VehicleMaintenanceRecord, MaintenanceType, VehicleReminderLog,
-  VehicleOwner, VehicleRuntSnapshot, VehicleInspection, VehicleInspectionItem,
+  VehicleOwner, VehicleRuntSnapshot, VehicleInspection, VehicleInspectionItem, Warehouse, Branch,
 } = require('../../models');
 const { estimateUsage } = require('./maintenance.service');
 
@@ -114,11 +114,15 @@ async function loadSources(vehicle) {
     WorkOrder.findAll({
       where,
       attributes: ['id', 'order_number', 'status', 'received_at', 'delivered_at', 'mileage_in', 'mileage_out',
-        'total_amount', 'problem_description', 'work_performed', 'photos_in', 'photos_out', 'customer_id'],
+        'total_amount', 'problem_description', 'work_performed', 'photos_in', 'photos_out', 'customer_id', 'warehouse_id'],
       include: [
         { model: User, as: 'technician', attributes: ['id', 'first_name', 'last_name'] },
         { model: Sale, as: 'sale', attributes: ['id', 'sale_number', 'status', 'total_amount'] },
         { model: WorkOrderItem, as: 'items', attributes: ['item_type', 'product_name', 'quantity', 'approval_status'] },
+        {
+          model: Warehouse, as: 'warehouse', attributes: ['id', 'branch_id'], required: false,
+          include: [{ model: Branch, as: 'branch', attributes: ['id', 'name'], required: false }],
+        },
       ],
       order: [['received_at', 'DESC']],
     }),
@@ -211,6 +215,7 @@ function buildTimeline(vehicle, src, odometer) {
       mileage: num(o.mileage_out || o.mileage_in),
       amount: num(o.total_amount),
       technician: o.technician ? `${o.technician.first_name || ''} ${o.technician.last_name || ''}`.trim() : null,
+      branch: o.warehouse?.branch?.name || null,
       maintenance: (maintByOrder.get(o.id) || []).filter(Boolean),
       items: approved.slice(0, 12).map((i) => ({ item_type: i.item_type, name: i.product_name, quantity: num(i.quantity) })),
       invoice: o.sale ? { id: o.sale.id, number: o.sale.sale_number } : null,

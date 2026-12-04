@@ -1,5 +1,6 @@
 // backend/src/controllers/invoiceImport.controller.js
 const AdmZip = require('adm-zip');
+const { findDuplicateInvoice } = require('../utils/purchaseDuplicates');
 const { nextPurchaseNumber } = require('../services/inventory/purchaseNumber.service');
 const { parseInvoiceXML, validateParsedData } = require('../services/invoiceXmlParser');
 const { Purchase, PurchaseItem, Product, Supplier, ProductSupplier, Warehouse } = require('../models/inventory');
@@ -172,12 +173,11 @@ async function importInvoiceFromXml(xmlContent, { tenant_id, user_id, branch_id 
 
   const transaction = await sequelize.transaction();
   try {
-    // Verificar si la factura ya fue importada
+    // ¿Ya fue importada? Mismo CUFE, o mismo número del mismo proveedor
+    // (otro proveedor puede tener ese número: utils/purchaseDuplicates.js).
     const invoiceNumber = invoiceData.invoice.number;
-    const existingPurchase = await Purchase.findOne({
-      where: { tenant_id, invoice_number: invoiceNumber },
-      include: [{ model: Supplier, as: 'supplier' }],
-      transaction
+    const existingPurchase = await findDuplicateInvoice({
+      tenantId: tenant_id, invoiceNumber, supplierTaxId: invoiceData.supplier?.tax_id, cufe: invoiceData.invoice.cufe, transaction,
     });
 
     if (existingPurchase) {
@@ -251,7 +251,7 @@ async function importInvoiceFromXml(xmlContent, { tenant_id, user_id, branch_id 
     // antes de que la primera confirme, y la segunda choca acá contra el
     // índice único tenant_invoice_number_unique.
     if (error.name === 'SequelizeUniqueConstraintError' &&
-        ['tenant_invoice_number_unique', 'purchases_tenant_cufe_unique'].includes(error.original?.constraint)) {
+        ['tenant_invoice_number_unique', 'tenant_supplier_invoice_number_unique', 'purchases_tenant_cufe_unique'].includes(error.original?.constraint)) {
       throw new InvoiceImportError('Esta factura ya fue importada anteriormente', 409, { error: 'DUPLICATE_INVOICE' });
     }
     throw error;
@@ -359,12 +359,8 @@ const previewInvoiceInner = async (req, res) => {
     const tenant_id = req.user.tenant_id;
     const invoiceNumber = invoiceData.invoice.number;
     
-    const existingPurchase = await Purchase.findOne({
-      where: {
-        tenant_id,
-        invoice_number: invoiceNumber
-      },
-      include: [{ model: Supplier, as: 'supplier' }]
+    const existingPurchase = await findDuplicateInvoice({
+      tenantId: tenant_id, invoiceNumber, supplierTaxId: invoiceData.supplier?.tax_id, cufe: invoiceData.invoice.cufe,
     });
 
     const isDuplicate = !!existingPurchase;

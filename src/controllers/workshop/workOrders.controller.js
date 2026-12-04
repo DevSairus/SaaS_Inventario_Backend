@@ -5,7 +5,7 @@ const {
   WorkOrder, WorkOrderItem, WorkOrderQuoteRequest, Vehicle, Customer, User,
   Warehouse, Product, InventoryMovement, Sale, SaleItem,
   DiagramTemplate, WorkOrderDiagnosisMark, CommissionCategory, Combo, ComboItem,
-  WorkshopBay,
+  WorkshopBay, Branch,
 } = require('../../models');
 const { Op } = require('sequelize');
 const { plateConditions } = require('../../utils/searchText');
@@ -98,6 +98,14 @@ const ITEM_TECHNICIAN_INCLUDE = {
 // Include para el chip "Categoría · %" en la OT (ver WorkOrderDetailPage.jsx)
 const ITEM_COMMISSION_CATEGORY_INCLUDE = {
   model: CommissionCategory, as: 'commission_category', attributes: ['id', 'name', 'default_percentage'], required: false,
+};
+
+// Sede de la OT: work_orders no tiene branch_id propio, sale de la bodega
+// (warehouse_id → warehouses.branch_id). Se incluye para mostrarla en el
+// listado, el detalle y el historial del vehículo.
+const WAREHOUSE_BRANCH_INCLUDE = {
+  model: Warehouse, as: 'warehouse', attributes: ['id', 'name', 'branch_id'], required: false,
+  include: [{ model: Branch, as: 'branch', attributes: ['id', 'name'], required: false }],
 };
 
 async function generateOrderNumber(tenant_id, transaction) {
@@ -263,6 +271,7 @@ const list = async (req, res) => {
         { model: Vehicle,  as: 'vehicle',    attributes: ['id', 'plate', 'brand', 'model', 'year', 'color', 'vehicle_type', 'meter_unit'] },
         { model: Customer, as: 'customer',   attributes: ['id', 'first_name', 'last_name', 'business_name', 'phone'] },
         { model: User,     as: 'technician', attributes: ['id', 'first_name', 'last_name'] },
+        WAREHOUSE_BRANCH_INCLUDE,
       ],
       order:    [['received_at', 'DESC']],
       limit:    parseInt(limit),
@@ -312,7 +321,7 @@ const getById = async (req, res) => {
         { model: Customer, as: 'customer' },
         { model: User,     as: 'technician', attributes: ['id', 'first_name', 'last_name', 'phone'] },
         { model: User,     as: 'creator_wo', attributes: ['id', 'first_name', 'last_name'] },
-        { model: Warehouse,as: 'warehouse',  attributes: ['id', 'name'] },
+        WAREHOUSE_BRANCH_INCLUDE,
         { model: WorkshopBay, as: 'bay',     attributes: ['id', 'name', 'kind'] },
         { model: Sale,     as: 'sale',       attributes: ['id', 'sale_number', 'status', 'total_amount'] },
         {

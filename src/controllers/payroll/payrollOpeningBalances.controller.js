@@ -4,6 +4,7 @@
 const logger = require('../../config/logger');
 const audit = require('../../utils/audit');
 const svc = require('../../services/payroll/payrollOpeningBalance.service');
+const importSvc = require('../../services/payroll/payrollOpeningBalanceImport.service');
 
 const fail = (res, e, fallback) => {
   if (e.status) return res.status(e.status).json({ success: false, message: e.message });
@@ -39,4 +40,33 @@ const generateEntry = async (req, res) => {
   } catch (e) { fail(res, e, 'Error al generar el asiento de saldos iniciales'); }
 };
 
-module.exports = { list, save, remove, generateEntry };
+// GET /template?year= — plantilla con los empleados del año y sus saldos.
+const importTemplate = async (req, res) => {
+  try {
+    const year = Number(req.query.year) || new Date().getFullYear();
+    const buffer = await importSvc.buildTemplate(req.tenant_id, year);
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="Saldos_iniciales_nomina_${year}.xlsx"`);
+    res.send(Buffer.from(buffer));
+  } catch (e) { fail(res, e, 'No se pudo generar la plantilla'); }
+};
+
+// POST /import?year=&dry_run=true|false (archivo en "archivo"). Con errores no importa nada.
+const importFile = async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ success: false, message: 'Adjunte el archivo Excel' });
+    const dryRun = req.query.dry_run !== 'false' && req.body?.dry_run !== 'false';
+    const data = await importSvc.importOpeningBalances({ tenantId: req.tenant_id, year: req.query.year || req.body?.year, buffer: req.file.buffer, dryRun, userId: req.user?.id });
+    if (!data.dry_run) {
+      audit({ tenant_id: req.tenant_id, user_id: req.user?.id, action: 'import', entity: 'payroll_opening_balance', entity_id: null, changes: data.summary, req });
+    }
+    res.json({ success: true, data });
+  } catch (e) {
+    if (e.results) return res.status(e.status).json({ success: false, message: e.message, data: { rows: e.results } });
+    fail(res, e, 'Error al importar los saldos iniciales');
+  }
+};
+
+module.exports = {
+  importTemplate,
+  importFile, list, save, remove, generateEntry };

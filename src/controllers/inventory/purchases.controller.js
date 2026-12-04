@@ -1,4 +1,5 @@
 const { Purchase, PurchaseItem, Product, Supplier } = require('../../models/inventory');
+const { findDuplicateInvoice, duplicateMessage } = require('../../utils/purchaseDuplicates');
 const ProductSupplier = require('../../models/inventory/ProductSupplier');
 const { Branch, Warehouse, Tenant, Project } = require('../../models');
 const { Op } = require('sequelize');
@@ -83,6 +84,7 @@ const getPurchases = async (req, res) => {
       page = 1,
       limit = 10,
       kind,
+      date_field = 'purchase_date',
     } = req.query;
 
     const tenant_id = req.user.tenant_id;
@@ -97,11 +99,19 @@ const getPurchases = async (req, res) => {
     const branch_id = resolveBranchFilter(req);
     if (branch_id) where.branch_id = branch_id;
 
-    if (search) {
+    // Búsqueda en el servidor (antes la pantalla filtraba solo la página
+    // cargada y no encontraba compras de otras páginas): número interno,
+    // factura del proveedor, referencia, y nombre o NIT del proveedor.
+    const term = String(search || '').trim();
+    if (term) {
+      const like = { [Op.iLike]: `%${term}%` };
       where[Op.or] = [
-        { purchase_number: { [Op.iLike]: `%${search}%` } },
-        { invoice_number: { [Op.iLike]: `%${search}%` } },
-        { reference: { [Op.iLike]: `%${search}%` } }
+        { purchase_number: like },
+        { invoice_number: like },
+        { reference: like },
+        { '$supplier.name$': like },
+        { '$supplier.business_name$': like },
+        { '$supplier.tax_id$': like },
       ];
     }
 
@@ -118,18 +128,38 @@ const getPurchases = async (req, res) => {
       where.purchase_kind = kind;
     }
 
-    if (start_date) {
-      where.purchase_date = {
-        [Op.gte]: start_date
-      };
+    // Filtro de fechas: de compra (por defecto), de registro en Pitbox o de
+    // vencimiento. La de registro es un instante: se toma el día completo en
+    // hora de Colombia.
+    const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+    const from = DATE_RE.test(String(start_date || '')) ? start_date : null;
+    const to = DATE_RE.test(String(end_date || '')) ? end_date : null;
+    if (from || to) {
+      if (date_field === 'created_at') {
+        const range = {};
+        if (from) range[Op.gte] = new Date(`${from}T00:00:00-05:00`);
+        if (to) range[Op.lt] = new Date(new Date(`${to}T00:00:00-05:00`).getTime() + 24 * 3600 * 1000);
+        where.created_at = range;
+      } else {
+        const field = date_field === 'due_date' ? 'due_date' : 'purchase_date';
+        where[field] = { ...(from ? { [Op.gte]: from } : {}), ...(to ? { [Op.lte]: to } : {}) };
+      }
     }
 
-    if (end_date) {
-      where.purchase_date = {
-        ...where.purchase_date,
-        [Op.lte]: end_date
-      };
-    }
+    // Orden por columna (lista cerrada: el parámetro llega del navegador).
+    const dir = String(sort_order).toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+    const SORTS = {
+      purchase_number: [['purchase_number', dir]],
+      purchase_date: [['purchase_date', dir], ['purchase_number', dir]],
+      created_at: [['created_at', dir]],
+      due_date: [['due_date', `${dir} NULLS LAST`], ['purchase_number', dir]],
+      invoice_number: [['invoice_number', `${dir} NULLS LAST`], ['purchase_number', dir]],
+      supplier: [[{ model: Supplier, as: 'supplier' }, 'name', dir], ['purchase_number', 'DESC']],
+      status: [['status', dir], ['purchase_number', 'DESC']],
+      payment_status: [['payment_status', dir], ['purchase_number', 'DESC']],
+      total_amount: [['total_amount', dir], ['purchase_number', 'DESC']],
+    };
+    const order = SORTS[sort_by] || SORTS.purchase_date;
 
     // Obtener compras con información del proveedor
     const { count, rows } = await Purchase.findAndCountAll({
@@ -141,7 +171,7 @@ const getPurchases = async (req, res) => {
           attributes: ['id', 'name', 'business_name', 'tax_id']
         }
       ],
-      order: [[sort_by, sort_order.toUpperCase()]],
+      order,
       limit: parseInt(limit),
       offset: parseInt(offset)
     });
@@ -259,6 +289,16 @@ const createPurchase = async (req, res) => {
 
     if (!supplier) {
       throw new Error('Proveedor no encontrado');
+    }
+
+    // Misma factura del mismo proveedor ya registrada (otro proveedor sí puede
+    // tener ese número: utils/purchaseDuplicates.js).
+    if (invoice_number) {
+      const duplicate = await findDuplicateInvoice({ tenantId: tenant_id, invoiceNumber: invoice_number, supplierId: supplier.id, transaction: t });
+      if (duplicate) {
+        await t.rollback();
+        return res.status(409).json({ success: false, message: duplicateMessage(duplicate) });
+      }
     }
 
     // Módulo Proyectos: compra de una obra. Sin bodega explícita se recibe en
@@ -589,6 +629,15 @@ const updatePurchase = async (req, res) => {
       return res.status(e.statusCode || 400).json({ success: false, message: e.message });
     }
     const effectiveInvoice = invoice_number !== undefined ? (invoice_number || null) : purchase.invoice_number;
+    if (effectiveInvoice) {
+      const duplicate = await findDuplicateInvoice({
+        tenantId: tenant_id, invoiceNumber: effectiveInvoice, supplierId: supplier_id || purchase.supplier_id, excludeId: purchase.id, transaction: t,
+      });
+      if (duplicate) {
+        await t.rollback();
+        return res.status(409).json({ success: false, message: duplicateMessage(duplicate) });
+      }
+    }
     const kindFields = {
       freight_supplier_id: freightSupplier?.id || null,
       purchase_kind: (purchase_kind ?? purchase.purchase_kind) === 'order' && !effectiveInvoice ? 'order' : 'invoice',
@@ -1465,9 +1514,9 @@ const registerSupplierInvoice = async (req, res) => {
       return res.status(400).json({ success: false, message: purchase.status === 'draft' ? 'En borrador, edita la compra para indicar la factura' : 'La compra está cancelada' });
     }
 
-    const duplicate = await Purchase.findOne({ where: { tenant_id, invoice_number, id: { [Op.ne]: purchase.id } }, attributes: ['purchase_number'] });
+    const duplicate = await findDuplicateInvoice({ tenantId: tenant_id, invoiceNumber: invoice_number, supplierId: purchase.supplier_id, excludeId: purchase.id });
     if (duplicate) {
-      return res.status(409).json({ success: false, message: `Esa factura ya está registrada en la compra ${duplicate.purchase_number}` });
+      return res.status(409).json({ success: false, message: duplicateMessage(duplicate) });
     }
 
     const invoiceDate = req.body?.invoice_date ? String(req.body.invoice_date).slice(0, 10) : null;

@@ -741,6 +741,10 @@ exports.getSuggestions = async (req, res) => {
     const canSee = (roles) => role === 'super_admin' || roles.includes(role);
     const enabledModules = await getEffectiveModulesForTenantId(tenantId);
     const hasTreasury = enabledModules.includes('treasury');
+    // Sin el módulo, la sugerencia lleva a una pantalla que el frontend
+    // rechaza (TenantRoute) -- no se calcula ni se muestra.
+    const hasWorkshop = enabledModules.includes('workshop');
+    const hasInventory = enabledModules.includes('inventory');
 
     // work_orders no tiene branch_id propio -- se deriva de warehouse_id
     // (mismo criterio que workOrders.controller.js#list). WorkshopAppointment
@@ -763,12 +767,12 @@ exports.getSuggestions = async (req, res) => {
       outOfStockCount,
       todaysAppointments,
     ] = await Promise.all([
-      WorkOrder.count({ where: { tenant_id: tenantId, status: 'listo', ...woBranchWhere } }),
+      hasWorkshop ? WorkOrder.count({ where: { tenant_id: tenantId, status: 'listo', ...woBranchWhere } }) : 0,
       hasTreasury ? PayableAlert.count({ where: { tenant_id: tenantId, status: 'active', alert_type: 'overdue' } }) : 0,
       hasTreasury ? PayableAlert.count({ where: { tenant_id: tenantId, status: 'active', alert_type: 'due_soon' } }) : 0,
       CustomerAdvanceAlert.count({ where: { tenant_id: tenantId, status: 'active' } }),
-      Product.count({ where: { tenant_id: tenantId, current_stock: 0, is_active: true } }),
-      WorkshopAppointment.findAll({
+      hasInventory ? Product.count({ where: { tenant_id: tenantId, current_stock: 0, is_active: true } }) : 0,
+      !hasWorkshop ? [] : WorkshopAppointment.findAll({
         where: {
           tenant_id: tenantId,
           status: 'pendiente',

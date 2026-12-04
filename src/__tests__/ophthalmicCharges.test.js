@@ -54,6 +54,11 @@ jest.mock('../controllers/sales/sales.controller', () => ({
 const svc = require('../services/ophthalmic/charges.service');
 const user = { id: 'u1', role: 'admin' };
 
+// charges.service deja el asiento del pago moderador en setImmediate: se
+// espera a que corra antes de cerrar la prueba (si no, corre con el entorno
+// de Jest ya cerrado y puede tumbar a otras pruebas).
+afterEach(async () => { await new Promise((r) => setImmediate(r)); await new Promise((r) => setImmediate(r)); });
+
 beforeEach(() => {
   Object.keys(mockState).forEach((k) => delete mockState[k]);
   mockState.appt = { id: 'a1', branch_id: 'b1', patient_id: 'pat', status: 'en_sala', appointment_type: 'consulta_optometria', payer_type: 'particular', user_type: '01', scheduled_at: new Date('2026-12-01T15:00:00Z') };

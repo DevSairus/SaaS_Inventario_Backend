@@ -1,7 +1,7 @@
 // backend/src/controllers/workshop/vehicles.controller.js
 const crypto = require('crypto');
 const logger = require('../../config/logger');
-const { Vehicle, Customer, WorkOrder, WorkOrderItem, User, Sale, Tenant, VehicleReminderLog, VehicleOwner } = require('../../models');
+const { Vehicle, Customer, WorkOrder, WorkOrderItem, User, Sale, Tenant, VehicleReminderLog, VehicleOwner, Warehouse, Branch } = require('../../models');
 const { Op } = require('sequelize');
 const { searchMatch } = require('../../utils/searchText');
 const { runWithTenantSchema } = require('../../config/tenantContext');
@@ -167,6 +167,11 @@ const getHistory = async (req, res) => {
         {
           model: Customer, as: 'customer',
           attributes: ['id', 'first_name', 'last_name', 'business_name', 'phone'],
+        },
+        // Sede donde se hizo la OT (sale de la bodega).
+        {
+          model: Warehouse, as: 'warehouse', attributes: ['id', 'name', 'branch_id'], required: false,
+          include: [{ model: Branch, as: 'branch', attributes: ['id', 'name'], required: false }],
         },
       ],
     });
