@@ -1,5 +1,10 @@
 const { Purchase, PurchaseItem, Product, Supplier } = require('../../models/inventory');
 const { findDuplicateInvoice, duplicateMessage } = require('../../utils/purchaseDuplicates');
+
+// Índice único de la factura del proveedor (respaldo de findDuplicateInvoice
+// si dos guardan a la vez): mensaje claro en vez de un 500.
+const isInvoiceUniqueError = (e) => e?.name === 'SequelizeUniqueConstraintError'
+  && /invoice_number/.test(`${e?.parent?.constraint || ''} ${Object.keys(e?.fields || {}).join(' ')}`);
 const ProductSupplier = require('../../models/inventory/ProductSupplier');
 const { Branch, Warehouse, Tenant, Project } = require('../../models');
 const { Op } = require('sequelize');
@@ -257,7 +262,6 @@ const createPurchase = async (req, res) => {
       discount_amount = 0,
       shipping_cost = 0,
       payment_method,
-      invoice_number,
       reference,
       notes,
       internal_notes,
@@ -269,6 +273,7 @@ const createPurchase = async (req, res) => {
       freight_supplier_id,
       invoice_date,
     } = req.body;
+    const invoice_number = String(req.body.invoice_number ?? '').trim() || null;
 
     // Validaciones
     if (!supplier_id || !items || items.length === 0) {
@@ -529,6 +534,9 @@ const createPurchase = async (req, res) => {
     }
     
     console.error('Error en createPurchase:', error);
+    if (isInvoiceUniqueError(error)) {
+      return res.status(409).json({ success: false, message: 'Ese número de factura ya está registrado para este proveedor' });
+    }
     // Validaciones (producto/proveedor no encontrado, datos faltantes): el
     // mensaje dice qué falta; solo un error inesperado queda genérico.
     const status = error.statusCode || (/no encontrad|requerid/i.test(error.message || '') ? 400 : 500);
@@ -869,6 +877,9 @@ const updatePurchase = async (req, res) => {
   } catch (error) {
     if (!t.finished) await t.rollback();
     console.error('Error en updatePurchase:', error);
+    if (isInvoiceUniqueError(error)) {
+      return res.status(409).json({ success: false, message: 'Ese número de factura ya está registrado para este proveedor' });
+    }
     const status = error.statusCode || (/no encontrad|requerid/i.test(error.message || '') ? 400 : 500);
     res.status(status).json({ success: false, message: status < 500 ? error.message : 'Error al actualizar compra' });
   }

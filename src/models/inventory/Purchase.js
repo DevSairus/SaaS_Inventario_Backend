@@ -164,7 +164,14 @@ const Purchase = sequelize.define('Purchase', {
   invoice_number: {
     type: DataTypes.STRING(100),
     allowNull: true,
-    comment: 'Número de factura del proveedor'
+    comment: 'Número de factura del proveedor',
+    // Sin número = NULL, nunca '': el índice único (tenant, proveedor, número)
+    // solo deja pasar NULL, y un '' hacía fallar la siguiente compra sin
+    // número del mismo proveedor con un 500 ("Error al crear compra").
+    set(value) {
+      const v = value == null ? '' : String(value).trim();
+      this.setDataValue('invoice_number', v || null);
+    },
   },
   invoice_date: { type: DataTypes.DATEONLY, allowNull: true, comment: 'Fecha de la factura del proveedor' },
   // 'invoice' = compra con factura (de siempre); 'order' = orden de compra:
