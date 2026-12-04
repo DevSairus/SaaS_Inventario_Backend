@@ -1,9 +1,10 @@
 // backend/src/services/suppliers/rutReader.service.js
 //
 // Lectura del RUT (formulario 001 de la DIAN) para crear un proveedor o un
-// cliente: el usuario sube el PDF o una foto y se devuelven los campos del
-// formulario ya llenos (mapRutToSupplier / mapRutToCustomer). No guarda nada:
-// el usuario revisa y guarda.
+// cliente, o para el perfil tributario de la propia empresa: el usuario sube
+// el PDF o una foto y se devuelven los campos del formulario ya llenos
+// (mapRutToSupplier / mapRutToCustomer / mapRutToTenantProfile). No guarda
+// nada: el usuario revisa y guarda.
 //
 // El texto lo saca el servicio OCR propio (services/ocr/ocrClient.js:
 // pdfplumber para el PDF que descarga la DIAN, Tesseract para fotos), igual
@@ -271,6 +272,10 @@ function mapRutToSupplier(rut) {
   const pais = clean(rut.pais).toUpperCase();
   const isColombia = !pais || pais.includes('COLOMBIA');
 
+  let obligatedToInvoice = null;
+  if (['48', '47', '52'].some((c) => resp.includes(c))) obligatedToInvoice = true;
+  else if (isNatural && resp.includes('49')) obligatedToInvoice = false;
+
   const phones = [digits(rut.telefono_1), digits(rut.telefono_2)].filter(Boolean);
   const mobile = phones.find((p) => p.length === 10 && p.startsWith('3')) || '';
   const phone = phones.find((p) => p !== mobile) || '';
@@ -299,13 +304,42 @@ function mapRutToSupplier(rut) {
         is_autoretenedor: resp.includes('15'),
         ...(isNatural ? { is_declarante: resp.includes('05') } : {}),
       },
+      // Obligado a facturar: responsable de IVA (48), SIMPLE (47) o facturador
+      // electrónico (52). Persona natural no responsable de IVA (49) sin la 52:
+      // no factura, las compras a él van con documento soporte. Si no, no se
+      // toca (un RUT de inscripción puede no traer la 52 todavía).
+      ...(obligatedToInvoice === null ? {} : { is_obligated_to_invoice: obligatedToInvoice }),
     },
     rut: {
       nit, dv, ciiu: digits(rut.actividad_principal_ciiu), responsibilities: resp,
+      profile: profileLabels(resp),
       observations: clean(rut.observaciones) || null,
     },
-    warnings,
+    warnings: obligatedToInvoice === false ? [...warnings, NOT_INVOICING_WARNING] : warnings,
   };
+}
+
+// Perfil tributario que se muestra al usuario después de leer el RUT (lo que
+// se marcó en el formulario), en el orden en que importa para retenciones.
+const PROFILE_LABELS = [
+  ['47', 'Régimen Simple (SIMPLE)'],
+  ['48', 'Responsable de IVA'],
+  ['49', 'No responsable de IVA'],
+  ['13', 'Gran contribuyente'],
+  ['15', 'Autorretenedor de renta'],
+  ['07', 'Agente de retención en la fuente (renta)'],
+  ['09', 'Agente de retención de IVA'],
+  ['23', 'Agente de retención de IVA'],
+  ['05', 'Declarante de renta (régimen ordinario)'],
+  ['04', 'Régimen tributario especial'],
+  ['33', 'Responsable de impuesto al consumo (INC)'],
+  ['52', 'Facturador electrónico'],
+  ['42', 'Obligado a llevar contabilidad'],
+];
+const NOT_INVOICING_WARNING = 'Persona natural no responsable de IVA y sin la responsabilidad 52 (facturador electrónico): se marcó "no obligado a facturar", así que las compras a este proveedor van con documento soporte. Verifíquelo.';
+
+function profileLabels(resp) {
+  return [...new Set(PROFILE_LABELS.filter(([code]) => resp.includes(code)).map(([, label]) => label))];
 }
 
 /**
@@ -322,9 +356,14 @@ function mapRutToCustomer(rut) {
   const isCompany = s.person_type === 'juridica';
   const docType = isCompany ? '31' : (digits(rut.tipo_documento) || '13');
   const taxId = isCompany ? s.tax_id : (digits(rut.numero_identificacion) || s.tax_id);
+  // Agente de retención (07 renta, 09/23 IVA, 13 gran contribuyente). ReteIVA
+  // solo la practican los agentes de ReteIVA (13, 09, 23): si no lo es, la
+  // tarifa de ReteIVA del cliente queda en 0 (si no, se usaría la general).
   let retention = {};
-  if (resp.some((c) => ['07', '09', '13', '23'].includes(c))) retention = { withholding_agent: true, is_exento: false };
-  else if (resp.includes('47')) retention = { withholding_agent: false, is_exento: false };
+  if (resp.some((c) => ['07', '09', '13', '23'].includes(c))) {
+    retention = { withholding_agent: true, is_exento: false };
+    if (!resp.some((c) => ['09', '13', '23'].includes(c))) retention.reteiva_rate = 0;
+  } else if (resp.includes('47')) retention = { withholding_agent: false, is_exento: false };
   return {
     customer: {
       customer_type: isCompany ? 'company' : 'individual',
@@ -342,7 +381,52 @@ function mapRutToCustomer(rut) {
       retention_config: retention,
     },
     rut: base.rut,
-    warnings: base.warnings,
+    warnings: base.warnings.filter((w) => w !== NOT_INVOICING_WARNING),
+  };
+}
+
+/**
+ * Lo leído del RUT de la propia empresa llevado a su perfil tributario
+ * (Ajustes → Impuestos, tenant.tax_config):
+ *   fiscal_profile.regime            47 → 'simple'; si no, 'ordinario'
+ *   fiscal_profile.is_iva_responsible 48 → sí; 49 → no
+ *   fiscal_profile.is_gran_contribuyente 13
+ *   fiscal_profile.is_agente_reteiva 13, 09 o 23 (practica ReteIVA en compras)
+ *   is_autoretenedor (ventas)        15: los clientes no le practican ReteFuente
+ *   taxes_enabled                    impuestos que cobra: IVA ('01') con 48 sí / 49 no;
+ *                                    INC ('04') con 33
+ * Solo trae los campos que el RUT permite saber (sin responsabilidades leídas
+ * no cambia nada). `tax_id` sirve para avisar si el RUT no es de la empresa.
+ */
+function mapRutToTenantProfile(rut, { tax_id: companyTaxId } = {}) {
+  const base = mapRutToSupplier(rut);
+  const resp = base.rut.responsibilities;
+  const warnings = base.warnings.filter((w) => w !== NOT_INVOICING_WARNING);
+  const fiscal_profile = {};
+  const taxes_enabled = {};
+  let is_autoretenedor;
+  if (resp.length) {
+    fiscal_profile.regime = resp.includes('47') ? 'simple' : 'ordinario';
+    if (resp.includes('48')) fiscal_profile.is_iva_responsible = true;
+    else if (resp.includes('49')) fiscal_profile.is_iva_responsible = false;
+    fiscal_profile.is_gran_contribuyente = resp.includes('13');
+    fiscal_profile.is_agente_reteiva = resp.some((c) => ['09', '13', '23'].includes(c));
+    is_autoretenedor = resp.includes('15');
+    if (resp.includes('48')) taxes_enabled['01'] = true;
+    else if (resp.includes('49')) taxes_enabled['01'] = false;
+    if (resp.includes('33')) taxes_enabled['04'] = true;
+  } else {
+    warnings.push('No se leyeron las responsabilidades (casilla 53): el perfil tributario no se cambió.');
+  }
+  const ours = digits(companyTaxId).slice(0, 9);
+  if (ours && base.supplier.tax_id && !base.supplier.tax_id.startsWith(ours) && !ours.startsWith(base.supplier.tax_id)) {
+    warnings.unshift(`El RUT es del NIT ${base.supplier.tax_id} y la empresa tiene el NIT ${companyTaxId}: ¿es el RUT correcto?`);
+  }
+  return {
+    tax_profile: { fiscal_profile, taxes_enabled, ...(is_autoretenedor === undefined ? {} : { is_autoretenedor }) },
+    company: { name: base.supplier.name, tax_id: base.supplier.tax_id, dv: base.rut.dv },
+    rut: base.rut,
+    warnings,
   };
 }
 
@@ -351,7 +435,7 @@ function mapRutToCustomer(rut) {
  * Errores con statusCode 400 (archivo) / 422 (no es un RUT o no se leyó) /
  * 502-503 (servicio OCR no disponible).
  */
-async function readRut(buffer, mimetype, filename = 'rut', target = 'supplier') {
+async function readRut(buffer, mimetype, filename = 'rut', target = 'supplier', options = {}) {
   if (!ACCEPTED.includes(mimetype)) throw Object.assign(new Error('Suba el RUT en PDF o como imagen (JPG, PNG o WEBP).'), { statusCode: 400 });
   const { extractText } = require('../ocr/ocrClient');
   let text;
@@ -371,10 +455,13 @@ async function readRut(buffer, mimetype, filename = 'rut', target = 'supplier') 
   if (!String(text || '').trim()) throw Object.assign(new Error('No se detectó texto. Use el PDF que descarga la DIAN o una foto más nítida.'), { statusCode: 422 });
   const rut = parseRutText(text);
   if (!rut.es_rut) throw Object.assign(new Error('El archivo no parece un RUT de la DIAN (formulario 001).'), { statusCode: 422 });
-  const result = target === 'customer' ? mapRutToCustomer(rut) : mapRutToSupplier(rut);
-  if (!(result.supplier || result.customer).tax_id) result.warnings.push('No se leyó el NIT.');
+  let result;
+  if (target === 'customer') result = mapRutToCustomer(rut);
+  else if (target === 'tenant') result = mapRutToTenantProfile(rut, options);
+  else result = mapRutToSupplier(rut);
+  if (!(result.supplier || result.customer || result.company).tax_id) result.warnings.push('No se leyó el NIT.');
   if (rut.observaciones) result.warnings.push(rut.observaciones);
   return result;
 }
 
-module.exports = { readRut, parseRutText, mapRutToSupplier, mapRutToCustomer, orderPersonName, computeNitCheckDigit };
+module.exports = { readRut, parseRutText, mapRutToSupplier, mapRutToCustomer, mapRutToTenantProfile, orderPersonName, computeNitCheckDigit };

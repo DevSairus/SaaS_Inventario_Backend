@@ -212,3 +212,63 @@ describe('rutReader.parseRutText (RUT escaneado, Tesseract)', () => {
     expect(warnings.join(' ')).toMatch(/no se leyó con claridad/);
   });
 });
+
+describe('rutReader: perfil tributario marcado desde el RUT', () => {
+  const base = { es_rut: true, nit: '901456789', dv: '8', tipo_contribuyente: 'persona_juridica', razon_social: 'EMPRESA S.A.S.' };
+
+  it('proveedor: autorretenedor, gran contribuyente y obligado a facturar; perfil legible', () => {
+    const { supplier, rut, warnings } = mapRutToSupplier({ ...base, responsabilidades: ['05', '07', '13', '15', '48', '52'] });
+    expect(supplier.retention_config).toMatchObject({ is_gran_contribuyente: true, is_autoretenedor: true });
+    expect(supplier.is_obligated_to_invoice).toBe(true);
+    expect(rut.profile).toEqual(expect.arrayContaining(['Gran contribuyente', 'Autorretenedor de renta', 'Responsable de IVA', 'Facturador electrónico']));
+    expect(warnings).toEqual([]);
+  });
+
+  it('proveedor persona natural no responsable de IVA sin la 52: no obligado a facturar (documento soporte)', () => {
+    const { supplier, warnings } = mapRutToSupplier({ ...base, tipo_contribuyente: 'persona_natural', razon_social: null, nombre_completo: 'PÉREZ ANA', responsabilidades: ['49'] });
+    expect(supplier.is_obligated_to_invoice).toBe(false);
+    expect(warnings.join(' ')).toMatch(/documento soporte/);
+    // En clientes ese aviso no aplica.
+    expect(mapRutToCustomer({ ...base, tipo_contribuyente: 'persona_natural', razon_social: null, nombre_completo: 'PÉREZ ANA', responsabilidades: ['49'] }).warnings).toEqual([]);
+  });
+
+  it('proveedor sin responsabilidades leídas: no toca "obligado a facturar"', () => {
+    expect(mapRutToSupplier({ ...base, responsabilidades: [] }).supplier).not.toHaveProperty('is_obligated_to_invoice');
+  });
+
+  it('cliente: ReteIVA en 0 si practica ReteFuente pero no es agente de ReteIVA', () => {
+    expect(mapRutToCustomer({ ...base, responsabilidades: ['05', '07', '48'] }).customer.retention_config)
+      .toEqual({ withholding_agent: true, is_exento: false, reteiva_rate: 0 });
+    expect(mapRutToCustomer({ ...base, responsabilidades: ['05', '07', '13', '48'] }).customer.retention_config)
+      .toEqual({ withholding_agent: true, is_exento: false });
+  });
+});
+
+describe('rutReader.mapRutToTenantProfile (RUT de la propia empresa)', () => {
+  const { mapRutToTenantProfile } = require('../services/suppliers/rutReader.service');
+  const base = { es_rut: true, nit: '901456789', dv: '8', tipo_contribuyente: 'persona_juridica', razon_social: 'EMPRESA S.A.S.' };
+
+  it('SIMPLE responsable de IVA: régimen simple, IVA sí, no agente de ReteIVA ni autorretenedor', () => {
+    const { tax_profile, warnings } = mapRutToTenantProfile({ ...base, responsabilidades: ['42', '47', '48'] }, { tax_id: '901456789' });
+    expect(tax_profile).toEqual({
+      fiscal_profile: { regime: 'simple', is_iva_responsible: true, is_gran_contribuyente: false, is_agente_reteiva: false },
+      taxes_enabled: { '01': true },
+      is_autoretenedor: false,
+    });
+    expect(warnings).toEqual([]);
+  });
+
+  it('gran contribuyente autorretenedor con INC', () => {
+    const { tax_profile } = mapRutToTenantProfile({ ...base, responsabilidades: ['05', '07', '13', '15', '33', '48'] }, { tax_id: '901456789-8' });
+    expect(tax_profile.fiscal_profile).toMatchObject({ regime: 'ordinario', is_gran_contribuyente: true, is_agente_reteiva: true });
+    expect(tax_profile.is_autoretenedor).toBe(true);
+    expect(tax_profile.taxes_enabled).toEqual({ '01': true, '04': true });
+  });
+
+  it('avisa si el RUT es de otro NIT y no cambia nada sin responsabilidades', () => {
+    const r = mapRutToTenantProfile({ ...base, responsabilidades: [] }, { tax_id: '900111222' });
+    expect(r.tax_profile).toEqual({ fiscal_profile: {}, taxes_enabled: {} });
+    expect(r.warnings.join(' ')).toMatch(/NIT 900111222.*RUT correcto/);
+    expect(r.warnings.join(' ')).toMatch(/no se cambió/);
+  });
+});
