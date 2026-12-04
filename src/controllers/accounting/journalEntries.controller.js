@@ -1,6 +1,7 @@
 const { JournalEntry, JournalEntryLine, ChartOfAccount } = require('../../models');
 const { createDraftEntry, updateDraftEntry, postEntry, voidEntry, reverseEntry } = require('../../services/accounting/journalEntry.service');
 const logger = require('../../config/logger');
+const { changeLineAccount, listChanges } = require('../../services/accounting/lineAccountChange.service');
 const { entryThirdParties, resolveThirdParties, searchThirdParties } = require('../../services/accounting/thirdParty.service');
 const { parsePagination, buildPagination } = require('../../utils/pagination');
 
@@ -72,6 +73,7 @@ exports.getById = async (req, res) => {
       .map(l => ({ ...l, third_party: l.third_party_id ? (tpMap.get(l.third_party_id) || null) : null }));
     const entryTp = json.lines.find(l => l.third_party)?.third_party || null;
     json.third_party = entryTp;
+    json.account_changes = await listChanges(req.tenant_id, json.id);
     res.json({ success: true, data: json });
   } catch (error) {
     logger.error('Error en journalEntries.controller.js:', error);
@@ -170,6 +172,21 @@ exports.void = async (req, res) => {
   } catch (error) {
     logger.error('Error en journalEntries.controller.js:', error);
     res.status(400).json({ success: false, message: error.message });
+  }
+};
+
+// PATCH /api/accounting/journal-entries/:id/lines/:lineId/account
+// Cambia SOLO la cuenta de una línea (sin valores), con motivo obligatorio y
+// bitácora -- ver services/accounting/lineAccountChange.service.js.
+exports.changeLineAccount = async (req, res) => {
+  try {
+    const data = await changeLineAccount(req.tenant_id, {
+      entryId: req.params.id, lineId: req.params.lineId, accountId: req.body?.account_id, reason: req.body?.reason,
+    }, req.user?.id);
+    res.json({ success: true, data, message: `Cuenta cambiada: ${data.from_account?.code || ''} → ${data.to_account.code}` });
+  } catch (error) {
+    if (!error.statusCode) logger.error('Error en journalEntries.controller.js:', error);
+    res.status(error.statusCode || 500).json({ success: false, message: error.statusCode ? error.message : 'Error al cambiar la cuenta' });
   }
 };
 

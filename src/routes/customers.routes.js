@@ -19,6 +19,29 @@ router.get('/:id/advances/available', getAvailableAdvancesForCustomer);
 router.get('/import/template', thirdPartyImport.template('customers'));
 router.post('/import', keepTenantContext(uploadExcel.single('archivo')), thirdPartyImport.importFile('customers'));
 
+// ── Leer el RUT (PDF o foto) para llenar el formulario (no guarda) ──────────
+// Mismo lector que proveedores (services/suppliers/rutReader.service.js).
+const uploadRut = require('../middleware/uploadAttachment');
+router.post('/read-rut', keepTenantContext(uploadRut.single('archivo')), async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ success: false, message: 'Adjunte el RUT (PDF o imagen)' });
+    const { readRut } = require('../services/suppliers/rutReader.service');
+    const { Customer } = require('../models');
+    const data = await readRut(req.file.buffer, req.file.mimetype, req.file.originalname, 'customer');
+    if (data.customer.tax_id) {
+      const existing = await Customer.findOne({ where: { tenant_id: req.tenant_id, tax_id: data.customer.tax_id }, attributes: ['id', 'first_name', 'last_name', 'business_name', 'is_active'] });
+      if (existing) {
+        const name = existing.business_name || [existing.first_name, existing.last_name].filter(Boolean).join(' ');
+        data.existing = { id: existing.id, name, is_active: existing.is_active };
+      }
+    }
+    res.json({ success: true, data });
+  } catch (error) {
+    if (!error.statusCode) require('../config/logger').error('[customers/read-rut]', error);
+    res.status(error.statusCode || 500).json({ success: false, message: error.statusCode ? error.message : 'No se pudo leer el RUT' });
+  }
+});
+
 // ── CRUD de clientes ─────────────────────────────────────────────────────────
 router.get('/',          customersController.getAll);
 router.get('/search',    customersController.search);

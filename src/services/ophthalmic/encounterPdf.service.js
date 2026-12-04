@@ -105,6 +105,10 @@ async function build(tenantId, encounterId, branchId = null) {
   doc.moveDown(1);
   doc.font('Helvetica').fontSize(8).fillColor(gray)
     .text(`Firmado electrónicamente por ${pro.name || ''} (${pro.document_type || ''} ${pro.document_number || ''}). Huella de la versión: ${record.content_hash}`, { width: W });
+  if (record.digital_signature && record.signature_certificate) {
+    const c = record.signature_certificate;
+    doc.text(`Firma digital con el certificado de ${c.organization || c.subject} (serie ${c.serial_number}, emitido por ${c.issuer}, ${c.algorithm}).`, { width: W });
+  }
   doc.end();
   return { buffer: await done, record, patient };
 }

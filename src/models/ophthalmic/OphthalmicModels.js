@@ -205,6 +205,9 @@ const OcClinicalRecord = sequelize.define('OcClinicalRecord', {
   professional_snapshot: { type: DataTypes.JSONB, allowNull: false },
   previous_hash: { type: DataTypes.STRING(64), allowNull: true },
   content_hash: { type: DataTypes.STRING(64), allowNull: false },
+  // Firma digital con el certificado de FE de la empresa (migración 2026120206).
+  digital_signature: { type: DataTypes.TEXT, allowNull: true },
+  signature_certificate: { type: DataTypes.JSONB, allowNull: true },
 }, { tableName: 'oc_clinical_records', timestamps: true, underscored: true, createdAt: 'created_at', updatedAt: false });
 
 // Fórmula (art. 17, Decreto 1030 de 2007): inmutable.
@@ -225,6 +228,9 @@ const OcPrescription = sequelize.define('OcPrescription', {
   provider_snapshot: { type: DataTypes.JSONB, allowNull: false },
   patient_snapshot: { type: DataTypes.JSONB, allowNull: false },
   content_hash: { type: DataTypes.STRING(64), allowNull: false },
+  // Firma digital con el certificado de FE de la empresa (migración 2026120206).
+  digital_signature: { type: DataTypes.TEXT, allowNull: true },
+  signature_certificate: { type: DataTypes.JSONB, allowNull: true },
 }, { tableName: 'oc_prescriptions', timestamps: true, underscored: true, createdAt: 'created_at', updatedAt: false });
 
 const OcExamOrder = sequelize.define('OcExamOrder', {
@@ -299,6 +305,8 @@ const OcCharge = sequelize.define('OcCharge', {
   contract_id: { type: DataTypes.UUID, allowNull: true },
   authorization_number: { type: DataTypes.STRING(30), allowNull: true },
   health_snapshot: { type: DataTypes.JSONB, allowNull: true },
+  // Factura SS-Recaudo del pago moderador al paciente (migración 2026120206).
+  copay_sale_id: { type: DataTypes.UUID, allowNull: true },
 }, opts('oc_charges'));
 
 // ── Fase 6: RIPS y pagadores (migración 2026120102) ──

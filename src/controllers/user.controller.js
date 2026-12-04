@@ -19,7 +19,7 @@ const getAllUsers = async (req, res) => {
 
     let where = {
       role: {
-        [Op.in]: ['admin', 'manager', 'seller', 'warehouse_keeper', 'inventory_lead', 'accountant', 'user', 'viewer', 'technician']
+        [Op.in]: ['admin', 'manager', 'seller', 'warehouse_keeper', 'inventory_lead', 'accountant', 'accounting_assistant', 'user', 'viewer', 'technician']
       },
       // Por defecto mostrar solo activos; el frontend puede pedir todos con is_active=all
       is_active: true,
@@ -274,7 +274,7 @@ const createUser = async (req, res) => {
     } = req.body;
 
     // Validar rol (excluir super_admin que solo se crea desde backend)
-    const validRoles = ['admin', 'manager', 'seller', 'warehouse_keeper', 'inventory_lead', 'accountant', 'user', 'viewer', 'technician'];
+    const validRoles = ['admin', 'manager', 'seller', 'warehouse_keeper', 'inventory_lead', 'accountant', 'accounting_assistant', 'user', 'viewer', 'technician'];
     if (role && !validRoles.includes(role)) {
       return res.status(400).json({
         success: false,
@@ -407,7 +407,7 @@ const linkUser = async (req, res) => {
   try {
     const email = String(req.body.email || '').trim();
     const role = req.body.role;
-    const validRoles = ['admin', 'manager', 'seller', 'warehouse_keeper', 'inventory_lead', 'accountant', 'user', 'viewer', 'technician'];
+    const validRoles = ['admin', 'manager', 'seller', 'warehouse_keeper', 'inventory_lead', 'accountant', 'accounting_assistant', 'user', 'viewer', 'technician'];
     if (!email) return res.status(400).json({ success: false, message: 'El email es requerido' });
     if (!validRoles.includes(role)) {
       return res.status(400).json({ success: false, message: 'Selecciona un rol válido' });
@@ -455,7 +455,7 @@ const linkUser = async (req, res) => {
 
 const ROLE_LABELS = {
   admin: 'Administrador', manager: 'Gerente', seller: 'Vendedor', warehouse_keeper: 'Bodeguero',
-  inventory_lead: 'Líder de inventario', accountant: 'Contador', user: 'Usuario', viewer: 'Consulta', technician: 'Técnico',
+  inventory_lead: 'Líder de inventario', accountant: 'Contador', accounting_assistant: 'Auxiliar contable', user: 'Usuario', viewer: 'Consulta', technician: 'Técnico',
 };
 
 async function notifyLinked(user, tenantId, byUserId) {
@@ -674,7 +674,7 @@ const updateUser = async (req, res) => {
         updateData.is_active = is_active;
       }
       if (role) {
-        const validRoles = ['admin', 'manager', 'seller', 'warehouse_keeper', 'inventory_lead', 'accountant', 'user', 'viewer', 'technician'];
+        const validRoles = ['admin', 'manager', 'seller', 'warehouse_keeper', 'inventory_lead', 'accountant', 'accounting_assistant', 'user', 'viewer', 'technician'];
         if (!validRoles.includes(role)) {
           return res.status(400).json({ success: false, message: `Rol inválido: ${role}` });
         }
@@ -921,7 +921,7 @@ const getLimitsStatus = async (req, res) => {
     // Contar usuarios (admin + manager + seller + warehouse_keeper + user + viewer) - usando addTenantScope
     // Técnicos sin acceso al sistema no cuentan para el límite del plan (D2).
     let usersWhere = {
-      role: { [Op.in]: ['admin', 'manager', 'seller', 'warehouse_keeper', 'inventory_lead', 'accountant', 'user', 'viewer', 'technician'] },
+      role: { [Op.in]: ['admin', 'manager', 'seller', 'warehouse_keeper', 'inventory_lead', 'accountant', 'accounting_assistant', 'user', 'viewer', 'technician'] },
       is_active: true,
       has_system_access: true,
     };

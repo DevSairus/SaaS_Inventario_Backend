@@ -823,7 +823,10 @@ async function createInvoice(tenant, { invoiceNumber, items, resolution, custome
   // y PrepaidPayment por parche antes de firmar. Ver
   // services/ophthalmic/healthInvoice.service.js.
   let healthPatch = null;
-  if (health) {
+  if (health?.recaudo) {
+    // Pago moderador al paciente (SS-Recaudo): sin periodo ni extensión de salud.
+    healthPatch = (xml) => require('../ophthalmic/healthInvoice.service').patchRecaudoXml(xml, health.recaudo);
+  } else if (health) {
     const day = new Date(`${health.period}T12:00:00Z`);
     input.period = { startDate: day, endDate: day };
     if (health.prepaidTotal > 0) {

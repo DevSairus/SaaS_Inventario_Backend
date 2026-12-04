@@ -2,7 +2,11 @@
 const mockState = {};
 const mockRow = (v) => { const r = { ...v, get: () => ({ ...r }), update: jest.fn(async (x) => Object.assign(r, x)) }; return r; };
 
-jest.mock('../config/database', () => ({ sequelize: { transaction: jest.fn(async (cb) => cb({})), query: jest.fn() } }));
+jest.mock('../config/database', () => ({ sequelize: { transaction: jest.fn(async (cb) => { const t = { LOCK: { UPDATE: 'u' }, commit: jest.fn(), rollback: jest.fn() }; return cb ? cb(t) : t; }), query: jest.fn() } }));
+jest.mock('../services/accounting/journalEntry.service', () => ({
+  getMappedAccountId: jest.fn(async (t, ev) => `acc-${ev}`),
+  createDraftEntry: jest.fn(async (t, e) => { mockState.entry = e; return e; }),
+}));
 jest.mock('../models/ophthalmic/OphthalmicModels', () => ({
   APPOINTMENT_TYPES: ['consulta_optometria', 'control'],
   COPAY_CONCEPTS: ['01', '02', '03', '05'],
@@ -21,11 +25,27 @@ jest.mock('../models', () => ({
   Product: { findOne: jest.fn(async () => ({ id: 'prod', product_type: 'service', is_active: true, sale_price: '60000', has_tax: false, tax_config: { iva_status: 'excluido' } })) },
   Customer: { findOne: jest.fn(async ({ where }) => ({ id: where.id })) },
   Tenant: { findByPk: jest.fn(async () => ({ id: 't1', business_config: {} })) },
+  // Ventas creadas por el cobro (borrador hasta confirmar).
+  Sale: {
+    findOne: jest.fn(async ({ where }) => {
+      mockState.sales = mockState.sales || {};
+      if (!mockState.sales[where.id]) mockState.sales[where.id] = mockRow({ id: where.id, status: 'draft', sale_number: `F-${where.id}`, paid_amount: 0, total_amount: 60000, payment_history: [], branch_id: 'b1', customer_id: 'eps1' });
+      const r = mockState.sales[where.id];
+      r.reload = jest.fn(async () => r);
+      return r;
+    }),
+  },
 }));
 jest.mock('../controllers/sales/sales.controller', () => ({
-  create: jest.fn(async (req, res) => { mockState.createBody = req.body; res.json({ success: true, data: { id: 'sale1' } }); }),
+  create: jest.fn(async (req, res) => {
+    mockState.creates = [...(mockState.creates || []), req.body];
+    mockState.createBody = req.body;
+    res.json({ success: true, data: { id: mockState.creates.length === 1 ? 'sale1' : `sale${mockState.creates.length}` } });
+  }),
   confirm: jest.fn(async (req, res) => {
+    mockState.confirms = [...(mockState.confirms || []), { id: req.params.id, ...req.body }];
     mockState.confirmBody = req.body;
+    if (!mockState.confirmFails && mockState.sales?.[req.params.id]) mockState.sales[req.params.id].status = 'completed';
     if (mockState.confirmFails) return res.status(400).json({ success: false, message: 'No hay una caja abierta en esta sede' });
     return res.json({ success: true, data: { id: 'sale1', sale_number: 'F1' } });
   }),
@@ -48,12 +68,29 @@ test('particular: factura al paciente por la tarifa y se paga completa', async (
   expect(mockState.created).toMatchObject({ billed_to: 'patient', status: 'facturado', sale_id: 'sale1', copay_concept: '05' });
 });
 
-test('pagador: factura al pagador a crédito y el paciente paga el moderador', async () => {
+test('pagador con moderador (Res. 948): factura SS-Recaudo al paciente + factura a la EPS a crédito + cruce 281505', async () => {
   mockState.appt.payer_type = 'eps';
   await svc.charge('t1', 'a1', null, { payer_customer_id: 'eps1', copay_concept: '01', copay_amount: 6000, payment_method: 'Tarjeta', credit_days: 45, no_contract_reason: '05', payment_modality: '04', coverage: '16' }, user);
-  expect(mockState.createBody.customer_id).toBe('eps1');
-  expect(mockState.confirmBody).toMatchObject({ paid_amount: 6000, payment_method: 'Tarjeta', credit_days: 45 });
-  expect(mockState.created).toMatchObject({ billed_to: 'payer', copay_concept: '01', copay_amount: 6000 });
+  // 1) Factura del copago al paciente, pagada ya.
+  expect(mockState.creates[0]).toMatchObject({ customer_id: 'cust-pat', payment_terms: 0, items: [{ item_type: 'service', unit_price: 6000 }] });
+  expect(mockState.creates[0].notes).toMatch(/SS-Recaudo/);
+  expect(mockState.confirms[0]).toMatchObject({ id: 'sale1', paid_amount: 6000, payment_method: 'Tarjeta', credit_days: 0 });
+  // 2) Factura de la EPS por la tarifa completa, toda a crédito.
+  expect(mockState.creates[1]).toMatchObject({ customer_id: 'eps1', items: [{ unit_price: 60000 }] });
+  expect(mockState.confirms[1]).toMatchObject({ id: 'sale2', paid_amount: 0, credit_days: 45 });
+  expect(mockState.created).toMatchObject({ billed_to: 'payer', copay_concept: '01', copay_amount: 6000, copay_sale_id: 'sale1', sale_id: 'sale2', status: 'facturado' });
+  // 3) Cruce: la cartera de la EPS baja en el copago.
+  const eps = mockState.sales.sale2;
+  expect(Number(eps.paid_amount)).toBe(6000);
+  expect(eps.payment_history[0]).toMatchObject({ source: 'oc_copay', copay_sale_id: 'sale1', amount: 6000 });
+  await new Promise((r) => setImmediate(r));
+  expect(mockState.entry.lines).toEqual([
+    expect.objectContaining({ account_id: 'acc-health_copay_third_party', debit: 6000 }),
+    expect.objectContaining({ account_id: 'acc-sale_receivable', credit: 6000 }),
+  ]);
+  // Reintento: no vuelve a cruzar.
+  await svc.applyCopayToPayerSale('t1', 'sale2', { id: 'sale1' }, 6000, 'u1');
+  expect(eps.payment_history).toHaveLength(1);
 });
 
 test('pagador sin moderador: todo a crédito', async () => {

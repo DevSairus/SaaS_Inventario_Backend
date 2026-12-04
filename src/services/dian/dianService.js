@@ -335,11 +335,16 @@ async function sendInvoiceToDian(sale, tenant) {
     // Factura en salud del consultorio (Fase 6): con la factura aceptada se
     // genera el RIPS y, si la empresa lo activa (o está en simulación), se
     // envía al MUV. No bloquea: lo que falle queda en la bandeja RIPS.
+    // El RIPS lleva el número de la factura del pago moderador (SS-Recaudo):
+    // si la que se aceptó es esa, se genera el RIPS de la factura de la EPS.
     if (accepted && health) {
-      setImmediate(() => {
-        require('../ophthalmic/muv.service').autoAfterInvoice(tenant.id, sale.id, sale.created_by || null)
-          .catch((e) => logger.warn(`[RIPS] ${invoiceNumber}: ${e.message}`));
-      });
+      const ripsSaleId = health.recaudo ? health.recaudo.payer_sale_id : sale.id;
+      if (ripsSaleId) {
+        setImmediate(() => {
+          require('../ophthalmic/muv.service').autoAfterInvoice(tenant.id, ripsSaleId, sale.created_by || null)
+            .catch((e) => logger.warn(`[RIPS] ${invoiceNumber}: ${e.message}`));
+        });
+      }
     }
 
     // Envío del PDF+XML al comprador — obligatorio para todo documento

@@ -197,6 +197,39 @@ async function computeIvaProrrateo(tenantId, { year, period }, transaction) {
 
   const existing = await findActiveEntry(tenantId, periodSourceId(tenantId, dateFrom, dateTo), transaction);
 
+  // IVA descontable registrado en el libro del período (cuenta del mapeo
+  // purchase_iva_descontable), por origen y estado del asiento, sin el propio
+  // ajuste de prorrateo. Antes la pantalla solo mostraba el IVA común y el IVA
+  // de las compras de mercancía (100 % descontable) no aparecía en ninguna parte.
+  let ledger = [];
+  try {
+    ledger = await sequelize.query(
+      `SELECT je.source_type, je.status, COALESCE(SUM(l.debit - l.credit), 0) AS amount, COUNT(DISTINCT je.id) AS entries
+         FROM "${schema}"."journal_entry_lines" l
+         JOIN "${schema}"."journal_entries" je ON je.id = l.entry_id
+         JOIN "${schema}"."account_mappings" m ON m.account_id = l.account_id AND m.tenant_id = je.tenant_id AND m.event_type = 'purchase_iva_descontable'
+        WHERE je.tenant_id = :tenantId
+          AND je.status <> 'voided'
+          AND je.source_type <> 'iva_prorrateo'
+          AND je.entry_date BETWEEN :dateFrom AND :dateTo
+        GROUP BY je.source_type, je.status`,
+      { replacements: { tenantId, dateFrom, dateTo }, type: QueryTypes.SELECT, transaction }
+    );
+  } catch {
+    ledger = [];
+  }
+  const ORIGIN = { purchase: 'purchases', expense: 'expenses', supplier_return: 'supplier_returns', manual: 'manual', adjustment: 'manual', reclassification: 'manual' };
+  const ledgerBy = { purchases: 0, expenses: 0, supplier_returns: 0, manual: 0, other: 0 };
+  let ledgerTotal = 0;
+  let draftAmount = 0;
+  let draftEntries = 0;
+  for (const r of ledger) {
+    const amt = Number(r.amount) || 0;
+    ledgerBy[ORIGIN[r.source_type] || 'other'] += amt;
+    ledgerTotal += amt;
+    if (r.status === 'draft') { draftAmount += amt; draftEntries += Number(r.entries) || 0; }
+  }
+
   return {
     periodicity,
     year: Number(year),
@@ -215,6 +248,20 @@ async function computeIvaProrrateo(tenantId, { year, period }, transaction) {
     },
     deductible_iva: round2(commonIva - nonDeductible),
     non_deductible_iva: nonDeductible,
+    // Resumen completo del período (libro). Lo que no es IVA común es de
+    // asignación directa (compras de mercancía gravada o exenta): 100 %.
+    ledger_iva: {
+      total: round2(ledgerTotal),
+      purchases: round2(ledgerBy.purchases),
+      expenses: round2(ledgerBy.expenses),
+      supplier_returns: round2(ledgerBy.supplier_returns),
+      manual: round2(ledgerBy.manual),
+      other: round2(ledgerBy.other),
+      draft_amount: round2(draftAmount),
+      draft_entries: draftEntries,
+    },
+    direct_iva: ivaResponsible ? round2(Math.max(0, ledgerTotal - commonIva)) : 0,
+    total_deductible_iva: ivaResponsible ? round2(Math.max(0, ledgerTotal - commonIva) + commonIva - nonDeductible) : 0,
     entry: existing ? { id: existing.id, entry_number: existing.entry_number, status: existing.status } : null,
   };
 }

@@ -1964,13 +1964,22 @@ async function generateLoanPaymentEntry(installment, loan, paymentMethod, tenant
       const isCash = pm.includes('efectivo') || pm.includes('cash');
       const creditAccount = await getMappedAccountId(tenantId, isCash ? 'expense_cash_account' : 'expense_bank_account', t);
 
-      const lines = [
-        { account_id: loan.liability_account_id, debit: principal, credit: 0, description: `Abono a capital cuota ${installment.installment_number} — ${loan.lender_name}` },
-      ];
+      // Cuota de gracia total (interés capitalizado): principal negativo y
+      // total 0 -- el interés va al gasto contra el pasivo, sin salida de caja.
+      const lines = [];
+      if (principal > 0) {
+        lines.push({ account_id: loan.liability_account_id, debit: principal, credit: 0, description: `Abono a capital cuota ${installment.installment_number} — ${loan.lender_name}` });
+      } else if (principal < 0) {
+        lines.push({ account_id: loan.liability_account_id, debit: 0, credit: -principal, description: `Intereses capitalizados cuota ${installment.installment_number} — ${loan.lender_name}` });
+      }
       if (interest > 0) {
         lines.push({ account_id: loan.interest_expense_account_id, debit: interest, credit: 0, description: `Intereses cuota ${installment.installment_number} — ${loan.lender_name}` });
       }
-      lines.push({ account_id: creditAccount, debit: 0, credit: principal + interest, description: `Pago cuota ${installment.installment_number} — ${loan.lender_name}` });
+      const cash = Math.round((principal + interest) * 100) / 100;
+      if (cash > 0) {
+        lines.push({ account_id: creditAccount, debit: 0, credit: cash, description: `Pago cuota ${installment.installment_number} — ${loan.lender_name}` });
+      }
+      if (!lines.length) { await t.rollback(); return null; }
 
       const entry = await createDraftEntry(
         tenantId,
@@ -1979,7 +1988,7 @@ async function generateLoanPaymentEntry(installment, loan, paymentMethod, tenant
           entryDate: installment.paid_date || new Date(),
           sourceType: 'loan_payment',
           sourceId: installment.id,
-          description: `Pago cuota ${installment.installment_number}/${loan.term_months} — ${loan.lender_name}`,
+          description: `${principal < 0 ? 'Intereses capitalizados' : 'Pago'} cuota ${installment.installment_number}/${Math.round(loan.term_months / (loan.payment_frequency_months || 1))} — ${loan.lender_name}`,
           lines,
           createdBy: userId,
         },

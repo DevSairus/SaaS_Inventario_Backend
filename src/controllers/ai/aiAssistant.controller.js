@@ -5,7 +5,7 @@ const logger = require('../../config/logger');
 
 // Roles que pueden usar el asistente (y, desde Fase 2, también aprobar o
 // rechazar sus propuestas). Ajustable sin tocar el resto del sistema de permisos.
-const ALLOWED_ROLES = ['admin', 'manager', 'accountant'];
+const ALLOWED_ROLES = ['admin', 'manager', 'accountant', 'accounting_assistant'];
 exports.ALLOWED_ROLES = ALLOWED_ROLES;
 
 // Límite de tamaño del mensaje del usuario — evita que pegar un texto muy

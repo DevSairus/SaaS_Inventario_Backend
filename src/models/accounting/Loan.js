@@ -30,14 +30,22 @@ const Loan = sequelize.define(
     annual_interest_rate: { type: DataTypes.DECIMAL(7, 4), allowNull: false },
     term_months: { type: DataTypes.INTEGER, allowNull: false },
 
-    // Único valor por ahora a propósito: deja el campo listo para
-    // 'aleman'/'americano' después sin migrar de nuevo.
+    // frances = cuota fija; aleman = abono constante a capital; americano =
+    // solo intereses y el capital al final (migración 2026120403).
     amortization_system: {
       type: DataTypes.STRING(20),
       allowNull: false,
       defaultValue: 'frances',
-      validate: { isIn: [['frances']] },
+      validate: { isIn: [['frances', 'aleman', 'americano']] },
     },
+    // Meses entre cuotas: 1, 2, 3, 6 o 12. term_months es múltiplo.
+    payment_frequency_months: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 1, validate: { isIn: [[1, 2, 3, 6, 12]] } },
+    // nominal = tasa anual nominal; efectiva = efectiva anual (E.A.).
+    rate_type: { type: DataTypes.STRING(10), allowNull: false, defaultValue: 'nominal', validate: { isIn: [['nominal', 'efectiva']] } },
+    // Cuotas de gracia al inicio: interest_only = solo intereses; total = no
+    // se paga y el interés se capitaliza.
+    grace_periods: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
+    grace_type: { type: DataTypes.STRING(20), allowNull: false, defaultValue: 'interest_only', validate: { isIn: [['interest_only', 'total']] } },
 
     disbursement_date: { type: DataTypes.DATEONLY, allowNull: false },
     first_payment_date: { type: DataTypes.DATEONLY, allowNull: false },

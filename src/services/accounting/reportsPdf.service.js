@@ -137,6 +137,46 @@ const generateTrialBalancePDF = async (res, data, tenant, filters = {}, generate
     });
     const { doc, MARGIN, INNER_W } = ctx;
 
+    // Con saldos: código, cuenta, saldo anterior, débitos, créditos, nuevo saldo.
+    if (Array.isArray(data.rows)) {
+      const W = 78;
+      const X = { code: MARGIN, name: MARGIN + 50, opening: MARGIN + INNER_W - 4 * W, debit: MARGIN + INNER_W - 3 * W, credit: MARGIN + INNER_W - 2 * W, closing: MARGIN + INNER_W - W };
+      const num = (v, x, y) => doc.text(formatCurrency(v), x, y, { width: W - 6, align: 'right' });
+      const head = () => {
+        doc.roundedRect(MARGIN, ctx.y, INNER_W, 18, 3).fill(darkGray);
+        doc.font('Helvetica-Bold').fontSize(7).fillColor(white)
+          .text('CÓDIGO', X.code + 4, ctx.y + 5).text('CUENTA', X.name + 4, ctx.y + 5);
+        [['SALDO ANT.', X.opening], ['DÉBITOS', X.debit], ['CRÉDITOS', X.credit], ['NUEVO SALDO', X.closing]].forEach(([t, x]) => doc.text(t, x, ctx.y + 5, { width: W - 6, align: 'right' }));
+        ctx.y += 22;
+      };
+      head();
+      if (!data.rows.length) {
+        doc.font('Helvetica').fontSize(8.5).fillColor(gray).text('Sin saldos ni movimientos contabilizados.', MARGIN, ctx.y);
+        ctx.y += 16;
+      }
+      data.rows.forEach((a) => {
+        ensureSpace(ctx, 14, head);
+        const bold = a.level <= 2 && (data.level || 5) > a.level;
+        doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(7.4).fillColor(black)
+          .text(a.code, X.code + 4 + (a.level - 1) * 3, ctx.y, { width: X.name - X.code - 6 })
+          .text(a.name, X.name + 4, ctx.y, { width: X.opening - X.name - 8, height: 9, ellipsis: true });
+        num(a.opening, X.opening, ctx.y); num(a.debit, X.debit, ctx.y); num(a.credit, X.credit, ctx.y); num(a.closing, X.closing, ctx.y);
+        ctx.y += 12;
+      });
+      ensureSpace(ctx, 40);
+      ctx.y += 6;
+      doc.moveTo(MARGIN, ctx.y).lineTo(MARGIN + INNER_W, ctx.y).strokeColor(borderMd).lineWidth(0.8).stroke();
+      ctx.y += 8;
+      doc.font('Helvetica-Bold').fontSize(8.5).fillColor(darkGray).text('TOTAL', X.name + 4, ctx.y);
+      num(data.totals.opening, X.opening, ctx.y); num(data.totals.debit, X.debit, ctx.y); num(data.totals.credit, X.credit, ctx.y); num(data.totals.closing, X.closing, ctx.y);
+      ctx.y += 18;
+      doc.font('Helvetica-Oblique').fontSize(7.5).fillColor(data.checks?.balanced ? '#15803d' : '#b91c1c')
+        .text(data.checks?.balanced
+          ? 'Cuadrado: débitos = créditos y los saldos suman cero. Saldos en débito menos crédito.'
+          : `Descuadre. Asientos que no cuadran: ${(data.checks?.unbalanced_entries || []).map((u) => u.entry_number).join(', ') || 'ninguno'}.`, MARGIN, ctx.y, { width: INNER_W });
+      return finishReportDoc(ctx);
+    }
+
     const COLS = { code: MARGIN, name: MARGIN + 55, type: MARGIN + 280, debit: MARGIN + INNER_W - 170, credit: MARGIN + INNER_W - 80 };
 
     const drawTableHeader = () => {

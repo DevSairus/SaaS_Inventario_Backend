@@ -66,7 +66,9 @@ function linesWhere({ mode, thirdPartyId, branchId }) {
     AND e.tenant_id = :tenantId
     AND e.status IN ${statuses}
     AND e.entry_date BETWEEN :dateFrom AND :dateTo`;
-  if (thirdPartyId) sql += ` AND l.third_party_id = :thirdPartyId`;
+  // 'none' = solo los movimientos sin tercero.
+  if (thirdPartyId === 'none') sql += ` AND l.third_party_id IS NULL`;
+  else if (thirdPartyId) sql += ` AND l.third_party_id = :thirdPartyId`;
   if (branchId) sql += branchId === 'null' ? ` AND e.branch_id IS NULL` : ` AND e.branch_id = :branchId`;
   return sql;
 }
@@ -83,6 +85,28 @@ async function thirdPartyNames(schema, ids, transaction) {
     { replacements: { ids: list }, type: QueryTypes.SELECT, transaction }
   );
   return Object.fromEntries(rows.map((r) => [r.id, r.name]));
+}
+
+/**
+ * Terceros con movimientos en la cuenta origen en el rango (para el filtro de
+ * la pantalla): nombre, cantidad de movimientos y saldo neto.
+ */
+async function thirdPartiesForAccount(tenantId, { accountId, dateFrom, dateTo, mode = 'reclassification' }, transaction) {
+  if (!accountId) throw badRequest('Falta la cuenta origen');
+  validateRange(dateFrom, dateTo);
+  const schema = getCurrentSchema() || 'public';
+  const rows = await sequelize.query(
+    `SELECT l.third_party_id, COUNT(*)::int AS lines_count, COALESCE(SUM(l.debit - l.credit), 0) AS net
+       FROM "${schema}"."journal_entry_lines" l
+       JOIN "${schema}"."journal_entries" e ON e.id = l.entry_id
+      WHERE ${linesWhere({ mode })}
+      GROUP BY l.third_party_id`,
+    { replacements: { tenantId, fromAccountId: accountId, dateFrom, dateTo }, type: QueryTypes.SELECT, transaction }
+  );
+  const names = await thirdPartyNames(schema, rows.map((r) => r.third_party_id), transaction);
+  return rows
+    .map((r) => ({ third_party_id: r.third_party_id || 'none', name: r.third_party_id ? (names[r.third_party_id] || r.third_party_id) : 'Sin tercero', lines_count: r.lines_count, net: Math.round(Number(r.net) * 100) / 100 }))
+    .sort((a, b) => (a.third_party_id === 'none' ? 1 : b.third_party_id === 'none' ? -1 : a.name.localeCompare(b.name)));
 }
 
 /**
@@ -285,4 +309,4 @@ async function executeMigration(tenantId, params, userId) {
   }
 }
 
-module.exports = { MODES, previewMigration, executeMigration };
+module.exports = { MODES, previewMigration, executeMigration, thirdPartiesForAccount };

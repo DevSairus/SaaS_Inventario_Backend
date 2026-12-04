@@ -35,7 +35,7 @@ describe('retentionEngine', () => {
   it('tenant en Régimen Simple: sin ReteFuente', () => {
     const r = computeRetentions({ profile: profile({ regime: 'simple', is_agente_reteiva: false }), supplierProfile: supplier(), items: items('compras', 5000000, 950000) });
     expect(line(r, '07')).toBeUndefined();
-    expect(r.notes.join(' ')).toMatch(/Régimen Simple/);
+    expect(r.notes.join(' ')).toMatch(/Régimen Simple/i);
   });
 
   it('proveedor autorretenedor: ReteFuente $0 pero ReteIVA sigue', () => {
@@ -90,5 +90,23 @@ describe('retentionEngine', () => {
   it('ReteICA del proveedor (‰ municipal)', () => {
     const r = computeRetentions({ profile: profile(), supplierProfile: supplier({}, { retentions: [{ code: '06', concept: 'ICA Medellín', rate: 7, is_default: true }] }), items: items('compras', 1000000) });
     expect(line(r, '06')).toMatchObject({ rate: 7, amount: 7000 });
+  });
+
+  it('proveedor del Régimen SIMPLE: solo ReteIVA, se bloquea ReteICA aunque venga a mano', () => {
+    const r = computeRetentions({
+      profile: profile(),
+      supplierProfile: supplier({ tax_regime: 'simple' }, { retentions: [{ code: '06', concept: 'ICA', rate: 7, is_default: true }] }),
+      items: items('compras', 1000000, 190000),
+      requested: [{ code: '07', concept: 'Compras', rate: 2.5, base: 1000000 }, { code: '06', concept: 'ICA', rate: 7, base: 1000000 }, { code: '05', concept: 'ReteIVA', rate: 15, base: 190000 }],
+    });
+    expect(line(r, '07')).toBeUndefined();
+    expect(line(r, '06')).toBeUndefined();
+    expect(line(r, '05')).toMatchObject({ amount: 28500 });
+  });
+
+  it('tenant del Régimen SIMPLE: no practica ReteICA', () => {
+    const r = computeRetentions({ profile: profile({ regime: 'simple' }), supplierProfile: supplier({}, { retentions: [{ code: '06', concept: 'ICA', rate: 7, is_default: true }] }), items: items('compras', 1000000, 190000) });
+    expect(line(r, '06')).toBeUndefined();
+    expect(line(r, '05')).toBeDefined();
   });
 });

@@ -152,6 +152,10 @@ async function obtenerPrimaYaPagada(tenantId, employee, desdeISO) {
     const primas = doc.snapshot_liquidation?.devengados?.primas;
     if (primas) total += (Number(primas.pago) || 0) + (Number(primas.pagoNS) || 0);
   }
+  // Prima pagada en el semestre en el sistema anterior (saldo inicial de nómina).
+  const opening = await require('./payrollOpeningBalance.service').mapForYear(tenantId, String(desdeISO).slice(0, 4));
+  const o = opening.get(employee.id);
+  if (o && o.cutoff_date >= desdeISO) total += Number(o.prima_pagada_semestre) || 0;
   return Math.round(total);
 }
 

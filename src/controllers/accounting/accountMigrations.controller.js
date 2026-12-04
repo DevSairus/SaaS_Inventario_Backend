@@ -3,7 +3,7 @@
 // Migración de movimientos entre cuentas -- solo contabilidad (checkRole en
 // la ruta). Ver services/accounting/accountMigration.service.js.
 const { AccountMigration, ChartOfAccount, User } = require('../../models');
-const { previewMigration, executeMigration } = require('../../services/accounting/accountMigration.service');
+const { previewMigration, executeMigration, thirdPartiesForAccount } = require('../../services/accounting/accountMigration.service');
 const audit = require('../../utils/audit');
 const logger = require('../../config/logger');
 
@@ -34,6 +34,16 @@ exports.preview = async (req, res) => {
     res.json({ success: true, data });
   } catch (error) {
     fail(res, error, 'Error calculando la vista previa de la migración');
+  }
+};
+
+// GET /api/accounting/account-migrations/third-parties?account_id&date_from&date_to&mode
+exports.thirdParties = async (req, res) => {
+  try {
+    const data = await thirdPartiesForAccount(req.tenant_id, { accountId: req.query.account_id, dateFrom: req.query.date_from, dateTo: req.query.date_to, mode: req.query.mode });
+    res.json({ success: true, data });
+  } catch (error) {
+    fail(res, error, 'Error listando los terceros de la cuenta');
   }
 };
 

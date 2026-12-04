@@ -265,6 +265,20 @@ async function lookupCuv(tenantId, cuv) {
 
 /** Automático después de facturar (si la empresa lo activa): genera y envía. */
 async function autoAfterInvoice(tenantId, saleId, userId) {
+  // Hace falta la factura de la EPS aceptada y, si hubo pago moderador, su
+  // factura SS-Recaudo con número DIAN (va en numFEVPagoModerador). La que
+  // llegue de segunda dispara el RIPS.
+  const { Sale } = require('../../models');
+  const { OcCharge, OcRipsDocument: Doc } = require('../../models/ophthalmic/OphthalmicModels');
+  const charge = await OcCharge.findOne({ where: { tenant_id: tenantId, sale_id: saleId }, order: [['created_at', 'DESC']] });
+  const payerSale = await Sale.findOne({ where: { id: saleId, tenant_id: tenantId }, attributes: ['id', 'dian_status'] });
+  if (!payerSale || payerSale.dian_status !== 'accepted') return null;
+  if (charge?.copay_sale_id) {
+    const copay = await Sale.findOne({ where: { id: charge.copay_sale_id, tenant_id: tenantId }, attributes: ['id', 'dian_invoice_number', 'dian_status'] });
+    if (!copay?.dian_invoice_number || copay.dian_status !== 'accepted') return null;
+  }
+  const existing = await Doc.findOne({ where: { tenant_id: tenantId, sale_id: saleId, status: ['validado', 'enviado', 'aceptado'] } }).catch(() => null);
+  if (existing) return existing;
   const doc = await rips.generateSafe(tenantId, saleId, userId);
   if (!doc || doc.status !== 'validado') return doc;
   const cfg = await OcRipsConfig.findOne({ where: { tenant_id: tenantId } });

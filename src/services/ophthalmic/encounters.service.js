@@ -101,10 +101,30 @@ async function get(tenantId, id, branchId = null) {
     patient: patient ? { ...patient.get({ plain: true }), full_name: patientName(patient) } : null,
     professional_name: fullName(professional),
     branch_name: branch?.name || null,
-    records: records.map((r) => r.get({ plain: true })),
-    prescriptions: prescriptions.map((p) => ({ ...p.get({ plain: true }), annulment: annulled.get(p.id) || null })),
+    records: records.map((r) => recordDto(r)),
+    prescriptions: prescriptions.map((p) => {
+      const { digital_signature: _s, signature_certificate: _c, ...x } = p.get({ plain: true });
+      return { ...x, annulment: annulled.get(p.id) || null, digital_signature_info: require('./digitalSignature.service').summary(p.get({ plain: true })) };
+    }),
     exam_orders: exams.map((e) => e.get({ plain: true })),
   };
+}
+
+/**
+ * Versión firmada para mostrar: integridad (la huella coincide con el
+ * contenido y con la versión anterior) y firma digital verificada. Sin el
+ * PEM ni la firma en bruto.
+ */
+function recordDto(r) {
+  const x = r.get({ plain: true });
+  const payload = {
+    encounter_id: x.encounter_id, patient_id: x.patient_id, version: x.version, template_key: x.template_key, template_version: x.template_version,
+    content: x.content, rips: x.rips, correction_reason: x.correction_reason, signed_by: x.signed_by, signed_at: new Date(x.signed_at),
+    professional_snapshot: x.professional_snapshot, previous_hash: x.previous_hash,
+  };
+  const intact = sha256(payload) === x.content_hash;
+  const { digital_signature: _sig, signature_certificate: _cert, ...rest } = x;
+  return { ...rest, integrity_ok: intact, digital_signature_info: require('./digitalSignature.service').summary(x, intact) };
 }
 
 /** Historia clínica del paciente: atenciones con su última versión. */
@@ -176,7 +196,10 @@ async function insertVersion({ enc, content, ripsData, reason, signer, previous,
     professional_snapshot: signer.snapshot,
     previous_hash: previous?.content_hash || null,
   };
-  const record = await OcClinicalRecord.create({ tenant_id: enc.tenant_id, ...payload, content_hash: sha256(payload) }, { transaction });
+  // Firma digital de la versión con el certificado de FE de la empresa.
+  const hash = sha256(payload);
+  const sig = await require('./digitalSignature.service').signHash(enc.tenant_id, hash, signedAt);
+  const record = await OcClinicalRecord.create({ tenant_id: enc.tenant_id, ...payload, content_hash: hash, ...sig }, { transaction });
   return record;
 }
 

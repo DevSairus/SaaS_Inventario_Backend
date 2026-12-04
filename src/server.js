@@ -261,6 +261,7 @@ const payrollSettingsRoutes         = require('./routes/payroll/payrollSettings.
 const payrollCertificatesRoutes     = require('./routes/payroll/payrollCertificates.routes');
 const payrollTerminationRoutes      = require('./routes/payroll/payrollTermination.routes');
 const payrollVacationsRoutes        = require('./routes/payroll/payrollVacations.routes');
+const payrollOpeningBalancesRoutes  = require('./routes/payroll/payrollOpeningBalances.routes');
 const payrollDashboardRoutes        = require('./routes/payroll/payrollDashboard.routes');
 const payrollPilaRoutes             = require('./routes/payroll/pila.routes');
 
@@ -426,6 +427,7 @@ app.use('/api/payroll/settings',               authMiddleware, tenantMiddleware,
 app.use('/api/payroll/certificates',           authMiddleware, tenantMiddleware, branchMiddleware, requireModule('payroll'), payrollCertificatesRoutes);
 app.use('/api/payroll/termination',            authMiddleware, tenantMiddleware, branchMiddleware, requireModule('payroll'), payrollTerminationRoutes);
 app.use('/api/payroll/vacations',               authMiddleware, tenantMiddleware, branchMiddleware, requireModule('payroll'), payrollVacationsRoutes);
+app.use('/api/payroll/opening-balances',        authMiddleware, tenantMiddleware, branchMiddleware, requireModule('payroll'), payrollOpeningBalancesRoutes);
 app.use('/api/payroll/dashboard',               authMiddleware, tenantMiddleware, branchMiddleware, requireModule('payroll'), payrollDashboardRoutes);
 app.use('/api/payroll/pila',                    authMiddleware, tenantMiddleware, branchMiddleware, requireModule('payroll'), payrollPilaRoutes);
 

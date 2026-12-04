@@ -193,6 +193,51 @@ const generateTrialBalanceExcel = async (data, tenant, filters = {}, generatedBy
     views: [{ state: 'frozen', ySplit: 6 }],
   });
 
+  // Con saldos (services/accounting/trialBalanceDetail.service.js): saldo
+  // anterior, débitos, créditos y nuevo saldo, en débito − crédito.
+  if (Array.isArray(data.rows)) {
+    sheet.columns = [
+      { key: 'code', width: 12 }, { key: 'name', width: 42 },
+      { key: 'opening', width: 18 }, { key: 'debit', width: 18 }, { key: 'credit', width: 18 }, { key: 'closing', width: 18 },
+    ];
+    addHeader(sheet, {
+      title: 'BALANCE DE COMPROBACIÓN',
+      tenant,
+      subtitle: `Periodo: ${fmtDate(filters.from)} a ${fmtDate(filters.to)} · saldos en débito − crédito`,
+      generatedByName,
+      mergeCols: 'F',
+    });
+    const head = sheet.getRow(6);
+    head.values = ['Código', 'Cuenta', 'Saldo anterior', 'Débitos', 'Créditos', 'Nuevo saldo'];
+    styleHeaderRow(head);
+    data.rows.forEach((a, idx) => {
+      const row = sheet.getRow(7 + idx);
+      row.values = [a.code, a.name, a.opening, a.debit, a.credit, a.closing];
+      for (const c of [3, 4, 5, 6]) row.getCell(c).numFmt = '$#,##0.00;[Red]-$#,##0.00';
+      if (a.level <= 2 && (data.level || 5) > a.level) row.font = { bold: true };
+      row.getCell(1).alignment = { indent: Math.max(a.level - 1, 0) };
+      zebraStripe(row, idx);
+    });
+    const last = 7 + data.rows.length;
+    if (!data.rows.length) {
+      sheet.getCell(`A${last}`).value = 'Sin saldos ni movimientos contabilizados.';
+      sheet.mergeCells(`A${last}:F${last}`);
+    } else {
+      sheet.autoFilter = { from: 'A6', to: `F${last - 1}` };
+    }
+    const tot = sheet.getRow(last + 1);
+    tot.values = ['', 'Total', data.totals.opening, data.totals.debit, data.totals.credit, data.totals.closing];
+    tot.font = { bold: true };
+    for (const c of [3, 4, 5, 6]) tot.getCell(c).numFmt = '$#,##0.00;[Red]-$#,##0.00';
+    tot.eachCell((cell) => { cell.border = { top: { style: 'thin', color: { argb: 'FFD1D5DB' } } }; });
+    const chk = sheet.getRow(last + 3);
+    chk.getCell(1).value = data.checks?.balanced
+      ? 'Cuadrado: débitos = créditos y los saldos suman cero.'
+      : `Descuadre: débitos − créditos ${data.checks?.period_difference ?? 0}; asientos que no cuadran: ${(data.checks?.unbalanced_entries || []).map((u) => u.entry_number).join(', ') || 'ninguno'}`;
+    chk.getCell(1).font = { italic: true, color: { argb: data.checks?.balanced ? 'FF15803D' : 'FFB91C1C' } };
+    return workbook.xlsx.writeBuffer();
+  }
+
   sheet.columns = [
     { key: 'code', width: 12 },
     { key: 'name', width: 38 },

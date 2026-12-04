@@ -40,59 +40,129 @@ function toDateOnlyString(date) {
   return `${date.getUTCFullYear()}-${pad2(date.getUTCMonth() + 1)}-${pad2(date.getUTCDate())}`;
 }
 
+const SYSTEMS = ['frances', 'aleman', 'americano'];
+const FREQUENCIES = [1, 2, 3, 6, 12];
+
 /**
- * Calcula la tabla de amortización completa de un crédito en sistema
- * francés (cuota fija). No toca la base de datos -- devuelve el arreglo de
- * cuotas listo para insertar.
- *
- * @param {object} loan - { principal_amount, annual_interest_rate, term_months, first_payment_date }
- * @returns {Array<{installment_number, due_date, principal_amount, interest_amount, total_amount, balance_after}>}
+ * Tasa del período a partir de la tasa anual (en %):
+ *  - nominal: anual / períodos del año (12 / frecuencia);
+ *  - efectiva (E.A.): (1 + EA)^(frecuencia/12) − 1.
  */
-function computeFrenchAmortizationSchedule(loan) {
-  const principal = Number(loan.principal_amount);
-  const annualRate = Number(loan.annual_interest_rate);
-  const n = Number(loan.term_months);
-  const monthlyRate = annualRate / 12 / 100;
+function periodRate(annualRatePct, frequencyMonths = 1, rateType = 'nominal') {
+  const annual = Number(annualRatePct) / 100;
+  const f = Number(frequencyMonths) || 1;
+  if (!annual) return 0;
+  if (rateType === 'efectiva') return Math.pow(1 + annual, f / 12) - 1;
+  return annual * f / 12;
+}
 
-  let payment;
-  if (monthlyRate === 0) {
-    payment = round2(principal / n);
-  } else {
-    payment = round2((principal * monthlyRate) / (1 - Math.pow(1 + monthlyRate, -n)));
-  }
+/**
+ * Valida los parámetros del crédito y devuelve el número de cuotas.
+ * Lanza Error con statusCode 400 si algo no cuadra.
+ */
+function validateLoanTerms(loan) {
+  const bad = (m) => { const e = new Error(m); e.statusCode = 400; return e; };
+  const system = loan.amortization_system || 'frances';
+  const f = Number(loan.payment_frequency_months || 1);
+  const term = Number(loan.term_months);
+  const grace = Number(loan.grace_periods || 0);
+  if (!SYSTEMS.includes(system)) throw bad('Sistema de amortización inválido');
+  if (!FREQUENCIES.includes(f)) throw bad('Periodicidad inválida (1, 2, 3, 6 o 12 meses)');
+  if (!Number.isInteger(term) || term <= 0) throw bad('El plazo (en meses) debe ser mayor a 0');
+  if (term % f !== 0) throw bad(`El plazo (${term} meses) debe ser múltiplo de la periodicidad (${f} meses)`);
+  const n = term / f;
+  if (!Number.isInteger(grace) || grace < 0) throw bad('Las cuotas de gracia no pueden ser negativas');
+  if (grace >= n) throw bad(`Las cuotas de gracia (${grace}) deben ser menos que el total de cuotas (${n})`);
+  if (!['interest_only', 'total'].includes(loan.grace_type || 'interest_only')) throw bad('Tipo de gracia inválido');
+  if (!['nominal', 'efectiva'].includes(loan.rate_type || 'nominal')) throw bad('Tipo de tasa inválido');
+  return n;
+}
 
+/**
+ * Tabla de amortización completa. No toca la base de datos.
+ *
+ * Sistemas:
+ *  - frances: cuota fija (capital + interés) después de la gracia;
+ *  - aleman: abono a capital constante, interés sobre el saldo (cuota decreciente);
+ *  - americano: solo intereses; todo el capital en la última cuota.
+ * Gracia (primeras `grace_periods` cuotas):
+ *  - interest_only: se pagan solo los intereses;
+ *  - total: no se paga nada; el interés se capitaliza (principal_amount
+ *    negativo = aumento del saldo; el asiento lo lleva al pasivo).
+ * La última cuota cierra el saldo exacto (absorbe redondeos).
+ *
+ * @param {object} loan - { principal_amount, annual_interest_rate, term_months, first_payment_date,
+ *   amortization_system?, payment_frequency_months?, rate_type?, grace_periods?, grace_type? }
+ */
+function computeAmortizationSchedule(loan) {
+  const n = validateLoanTerms(loan);
+  const system = loan.amortization_system || 'frances';
+  const f = Number(loan.payment_frequency_months || 1);
+  const grace = Number(loan.grace_periods || 0);
+  const graceType = loan.grace_type || 'interest_only';
+  const r = periodRate(loan.annual_interest_rate, f, loan.rate_type || 'nominal');
   const firstDate = new Date(loan.first_payment_date);
+
   const schedule = [];
-  let balance = principal;
-
-  for (let k = 1; k <= n; k++) {
-    const interest = round2(balance * monthlyRate);
-    let principalPortion = round2(payment - interest);
-    let totalPortion = round2(principalPortion + interest);
-    let balanceAfter = round2(balance - principalPortion);
-
-    // Última cuota: cierra el saldo exacto contra lo que en verdad queda
-    // pendiente (absorbe el redondeo acumulado de las n-1 cuotas
-    // anteriores) en vez de arrastrar una diferencia de centavos.
-    if (k === n) {
-      principalPortion = balance;
-      totalPortion = round2(principalPortion + interest);
-      balanceAfter = 0;
-    }
-
+  let balance = round2(Number(loan.principal_amount));
+  const push = (k, principalPortion, interest, balanceAfter) => {
     schedule.push({
       installment_number: k,
-      due_date: toDateOnlyString(addMonthsClamped(firstDate, k - 1)),
-      principal_amount: principalPortion,
-      interest_amount: interest,
-      total_amount: totalPortion,
-      balance_after: balanceAfter,
+      due_date: toDateOnlyString(addMonthsClamped(firstDate, (k - 1) * f)),
+      principal_amount: round2(principalPortion),
+      interest_amount: round2(interest),
+      total_amount: round2(principalPortion + interest),
+      balance_after: round2(balanceAfter),
     });
+  };
 
-    balance = balanceAfter;
+  // Gracia
+  for (let k = 1; k <= grace; k++) {
+    const interest = round2(balance * r);
+    if (graceType === 'total') {
+      // Capitalizado: no hay pago; el saldo crece en el interés.
+      const after = round2(balance + interest);
+      schedule.push({
+        installment_number: k,
+        due_date: toDateOnlyString(addMonthsClamped(firstDate, (k - 1) * f)),
+        principal_amount: -interest,
+        interest_amount: interest,
+        total_amount: 0,
+        balance_after: after,
+      });
+      balance = after;
+    } else {
+      push(k, 0, interest, balance);
+    }
+  }
+
+  // Amortización sobre el saldo después de la gracia
+  const m = n - grace;
+  let payment = 0;
+  if (system === 'frances') payment = r === 0 ? round2(balance / m) : round2((balance * r) / (1 - Math.pow(1 + r, -m)));
+  const constantPrincipal = round2(balance / m);
+
+  for (let j = 1; j <= m; j++) {
+    const k = grace + j;
+    const interest = round2(balance * r);
+    let principalPortion;
+    if (j === m) principalPortion = balance; // cierra exacto
+    else if (system === 'frances') principalPortion = round2(payment - interest);
+    else if (system === 'aleman') principalPortion = constantPrincipal;
+    else principalPortion = 0; // americano
+    const after = j === m ? 0 : round2(balance - principalPortion);
+    push(k, principalPortion, interest, after);
+    balance = after;
   }
 
   return schedule;
+}
+
+/**
+ * Compatibilidad: tabla en sistema francés (cuota fija), mensual y nominal.
+ */
+function computeFrenchAmortizationSchedule(loan) {
+  return computeAmortizationSchedule({ ...loan, amortization_system: 'frances', payment_frequency_months: 1, rate_type: 'nominal', grace_periods: 0 });
 }
 
 /**
@@ -103,7 +173,7 @@ function computeFrenchAmortizationSchedule(loan) {
 async function generateAmortizationSchedule(loan, tenantId, transaction) {
   const { LoanInstallment } = require('../../models');
 
-  const schedule = computeFrenchAmortizationSchedule(loan);
+  const schedule = computeAmortizationSchedule(loan);
   const rows = schedule.map((row) => ({ ...row, tenant_id: tenantId, loan_id: loan.id }));
 
   return LoanInstallment.bulkCreate(rows, { transaction });
@@ -128,7 +198,12 @@ async function flagOverdueInstallments() {
 }
 
 module.exports = {
+  computeAmortizationSchedule,
   computeFrenchAmortizationSchedule,
+  validateLoanTerms,
+  periodRate,
+  SYSTEMS,
+  FREQUENCIES,
   generateAmortizationSchedule,
   addMonthsClamped,
   toDateOnlyString,

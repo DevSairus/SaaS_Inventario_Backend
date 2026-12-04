@@ -125,7 +125,7 @@ La mayoría de endpoints requieren un **Bearer Token JWT**.
             email: { type: 'string', format: 'email' },
             first_name: { type: 'string' },
             last_name: { type: 'string' },
-            role: { type: 'string', enum: ['super_admin', 'admin', 'manager', 'seller', 'warehouse_keeper', 'accountant', 'viewer'] },
+            role: { type: 'string', enum: ['super_admin', 'admin', 'manager', 'seller', 'warehouse_keeper', 'accountant', 'accounting_assistant', 'viewer'] },
             is_active: { type: 'boolean' },
             tenant_id: { type: 'string', format: 'uuid', nullable: true },
             last_login: { type: 'string', format: 'date-time', nullable: true },
@@ -139,7 +139,7 @@ La mayoría de endpoints requieren un **Bearer Token JWT**.
             password: { type: 'string', minLength: 6 },
             first_name: { type: 'string' },
             last_name: { type: 'string' },
-            role: { type: 'string', enum: ['admin', 'manager', 'seller', 'warehouse_keeper', 'accountant', 'viewer'] },
+            role: { type: 'string', enum: ['admin', 'manager', 'seller', 'warehouse_keeper', 'accountant', 'accounting_assistant', 'viewer'] },
           },
         },
 

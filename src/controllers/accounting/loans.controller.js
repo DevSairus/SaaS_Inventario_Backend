@@ -12,7 +12,37 @@
 
 const { Loan, LoanInstallment, ChartOfAccount, JournalEntry, sequelize } = require('../../models');
 const { Op } = require('sequelize');
-const { generateAmortizationSchedule } = require('../../services/accounting/loanAmortization.service');
+const { generateAmortizationSchedule, computeAmortizationSchedule, validateLoanTerms } = require('../../services/accounting/loanAmortization.service');
+
+// Parámetros de la tabla que vienen del formulario (sistema, periodicidad, tasa, gracia).
+function scheduleTerms(body) {
+  return {
+    principal_amount: parseFloat(body.principal_amount),
+    annual_interest_rate: parseFloat(body.annual_interest_rate),
+    term_months: parseInt(body.term_months, 10),
+    first_payment_date: body.first_payment_date,
+    amortization_system: body.amortization_system || 'frances',
+    payment_frequency_months: parseInt(body.payment_frequency_months, 10) || 1,
+    rate_type: body.rate_type || 'nominal',
+    grace_periods: parseInt(body.grace_periods, 10) || 0,
+    grace_type: body.grace_type || 'interest_only',
+  };
+}
+
+// POST /loans/preview — tabla de amortización sin guardar (para el formulario).
+exports.preview = async (req, res) => {
+  try {
+    const terms = scheduleTerms(req.body || {});
+    if (!(terms.principal_amount > 0)) return res.status(400).json({ success: false, message: 'El monto del crédito debe ser mayor a 0' });
+    if (!(terms.annual_interest_rate >= 0)) return res.status(400).json({ success: false, message: 'La tasa de interés anual es obligatoria (puede ser 0)' });
+    if (!terms.first_payment_date) return res.status(400).json({ success: false, message: 'La fecha de la primera cuota es obligatoria' });
+    const installments = computeAmortizationSchedule(terms);
+    const sum = (k) => Math.round(installments.reduce((s, i) => s + Number(i[k]), 0) * 100) / 100;
+    res.json({ success: true, data: { installments, totals: { interest: sum('interest_amount'), paid: sum('total_amount') } } });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ success: false, message: error.statusCode ? error.message : 'Error al calcular la tabla' });
+  }
+};
 const { generateLoanPaymentEntry } = require('../../services/accounting/autoEntries.service');
 const logger = require('../../config/logger');
 const { parsePagination, buildPagination } = require('../../utils/pagination');
@@ -164,6 +194,13 @@ exports.create = async (req, res) => {
     if (!liability_account_id || !interest_expense_account_id) {
       return res.status(400).json({ success: false, message: 'Debes seleccionar la cuenta del pasivo y la cuenta de gasto por intereses' });
     }
+    const terms = scheduleTerms(req.body);
+    try {
+      validateLoanTerms(terms);
+    } catch (e) {
+      await transaction.rollback();
+      return res.status(400).json({ success: false, message: e.message });
+    }
 
     const [liabilityAccount, interestAccount] = await Promise.all([
       ChartOfAccount.findOne({ where: { id: liability_account_id, tenant_id: req.tenant_id }, transaction }),
@@ -187,7 +224,11 @@ exports.create = async (req, res) => {
         principal_amount: parseFloat(principal_amount),
         annual_interest_rate: parseFloat(annual_interest_rate),
         term_months: parseInt(term_months, 10),
-        amortization_system: 'frances',
+        amortization_system: terms.amortization_system,
+        payment_frequency_months: terms.payment_frequency_months,
+        rate_type: terms.rate_type,
+        grace_periods: terms.grace_periods,
+        grace_type: terms.grace_type,
         disbursement_date,
         first_payment_date,
         liability_account_id,

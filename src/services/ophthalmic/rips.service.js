@@ -68,7 +68,9 @@ async function loadContext(tenantId, saleId) {
   const encounter = charge.encounter_id ? await OcEncounter.findOne({ where: { id: charge.encounter_id, tenant_id: tenantId } }) : null;
   const record = encounter ? await OcClinicalRecord.findOne({ where: { tenant_id: tenantId, encounter_id: encounter.id }, order: [['version', 'DESC']] }) : null;
   const professional = encounter ? await OcProfessional.findOne({ where: { tenant_id: tenantId, user_id: encounter.professional_id } }) : null;
-  return { sale, charge, tenant, patient, encounter, record, professional };
+  // Factura del pago moderador al paciente (SS-Recaudo), si la hubo.
+  const copaySale = charge.copay_sale_id ? await Sale.findOne({ where: { id: charge.copay_sale_id, tenant_id: tenantId }, attributes: ['id', 'dian_invoice_number', 'dian_status'] }) : null;
+  return { sale, charge, tenant, patient, encounter, record, professional, copaySale };
 }
 
 /**
@@ -112,9 +114,10 @@ function buildJson(ctx, note = null) {
     vrServicio: modalityByEvent ? round2(charge.tariff_amount) : 0,
     conceptoRecaudo: concept,
     valorPagoModerador: concept === '05' ? 0 : round2(snap.copay_amount),
-    // POR CONFIRMAR: factura del pago moderador (SS-Recaudo); hoy el copago va
-    // como pago sobre la factura del pagador.
-    numFEVPagoModerador: null,
+    // Número de la factura SS-Recaudo del pago moderador (Res. 948 de 2026).
+    // Cobros anteriores al 2026-12-03 registraban el copago como abono a la
+    // factura de la EPS y no tienen factura propia: va null.
+    numFEVPagoModerador: ctx.copaySale?.dian_invoice_number || null,
     codigoVIDA: null,
     consecutivo: 1,
   };
@@ -191,6 +194,7 @@ function validate(json, ctx) {
       if (c.conceptoRecaudo !== '05' && hb.PURPOSES_WITHOUT_COPAY.includes(c.finalidadTecnologiaSalud)) err(`${q}.conceptoRecaudo`, `La finalidad ${c.finalidadTecnologiaSalud} no admite pago moderador (concepto 05)`);
       if (c.conceptoRecaudo === '05' && c.valorPagoModerador !== 0) err(`${q}.valorPagoModerador`, 'Sin concepto de recaudo el pago moderador es 0');
       if (c.conceptoRecaudo !== '05' && !(c.valorPagoModerador > 0)) err(`${q}.valorPagoModerador`, 'Falta el valor del pago moderador');
+      if (c.conceptoRecaudo !== '05' && ctx?.charge?.copay_sale_id && !c.numFEVPagoModerador) err(`${q}.numFEVPagoModerador`, 'La factura del pago moderador (SS-Recaudo) aún no tiene número DIAN');
     });
   });
 

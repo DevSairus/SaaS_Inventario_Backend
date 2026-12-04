@@ -126,6 +126,120 @@ async function createDefaultTariffs(tenantId, prices = {}) {
   return { created, revenue_account: revenueAccount ? { code: revenueAccount.code, name: revenueAccount.name } : null };
 }
 
+// ── Pago moderador (Res. 948 de 2026, DT2 §9) ───────────────────────────────
+// El copago, la cuota moderadora o el pago compartido se facturan aparte al
+// paciente con tipo de operación SS-Recaudo: es un recurso recibido a favor de
+// la EPS (281505), no un ingreso del consultorio. Un producto por concepto,
+// con el nombre que exige el DT2 como descripción del ítem.
+const COPAY_PRODUCTS = {
+  '01': { sku: 'RECAUDO-COPAGO', name: 'Copago' },
+  '02': { sku: 'RECAUDO-CUOTA-MODERADORA', name: 'Cuota moderadora' },
+  '03': { sku: 'RECAUDO-PAGOS-COMPARTIDOS', name: 'Pagos compartidos en planes voluntarios de salud' },
+};
+
+/** Producto del recaudo del concepto (lo crea si falta), con cuenta 281505. */
+async function copayProduct(tenantId, concept) {
+  const { Product } = require('../../models');
+  const def = COPAY_PRODUCTS[concept];
+  if (!def) throw httpError(400, 'Concepto de pago moderador inválido');
+  const found = await Product.findOne({ where: { tenant_id: tenantId, sku: def.sku } });
+  if (found) return found;
+  let accountId;
+  try {
+    accountId = await require('../accounting/journalEntry.service').getMappedAccountId(tenantId, 'health_copay_third_party');
+  } catch {
+    throw httpError(409, 'Falta la cuenta de valores recibidos para terceros (281505) en Contabilidad → Mapeos contables («Copagos y cuotas moderadoras recaudados para la EPS»).');
+  }
+  return Product.create({
+    tenant_id: tenantId,
+    sku: def.sku,
+    name: def.name,
+    description: 'Pago moderador recaudado a favor de la EPS (recurso de terceros, Res. 948 de 2026). Creado por el Consultorio; no es ingreso.',
+    product_type: 'service',
+    unit_of_measure: 'unit',
+    track_inventory: false,
+    allow_negative_stock: false,
+    current_stock: 0,
+    reserved_stock: 0,
+    available_stock: 0,
+    average_cost: 0,
+    min_stock: 0,
+    is_active: true,
+    price_includes_tax: false,
+    has_tax: false,
+    tax_percentage: 0,
+    tax_config: { iva_status: 'excluido', iva: { enabled: false, rate: 0 }, inc: { enabled: false, rate: 0 }, ica: { enabled: false, rate: 0 } },
+    base_price: 0,
+    sale_price: 0,
+    revenue_account_id: accountId,
+  });
+}
+
+/**
+ * Acredita el pago moderador a la factura de la EPS: baja su cartera (el
+ * paciente ya lo pagó con la factura SS-Recaudo) y el asiento cruza 281505
+ * contra la cuenta por cobrar de la EPS. Idempotente.
+ */
+async function applyCopayToPayerSale(tenantId, payerSaleId, copaySale, amount, userId) {
+  const { Sale } = require('../../models');
+  const { sequelize } = require('../../config/database');
+  const { salePaymentStatus } = require('../../utils/saleAmounts');
+  let applied = null;
+  await sequelize.transaction(async (transaction) => {
+    const sale = await Sale.findOne({ where: { id: payerSaleId, tenant_id: tenantId }, lock: transaction.LOCK.UPDATE, transaction });
+    if (!sale) throw httpError(404, 'Factura de la EPS no encontrada');
+    const history = [...(sale.payment_history || [])];
+    if (history.some((h) => h.source === 'oc_copay' && h.copay_sale_id === copaySale.id)) return;
+    const entry = {
+      payment_id: `oc-copay-${copaySale.id}`,
+      date: new Date(),
+      amount: round2(amount),
+      method: 'Pago moderador recaudado',
+      source: 'oc_copay',
+      copay_sale_id: copaySale.id,
+      copay_sale_number: copaySale.sale_number || null,
+      user_id: userId || null,
+      branch_id: sale.branch_id,
+    };
+    history.push(entry);
+    const paid = round2(Number(sale.paid_amount || 0) + amount);
+    await sale.update({ paid_amount: paid, payment_status: salePaymentStatus(sale, paid), payment_history: history }, { transaction });
+    applied = { sale, entry };
+  });
+  if (applied) {
+    setImmediate(() => generateCopayCrossEntry(tenantId, applied.sale, applied.entry, userId).catch((e) => logger.warn(`[oc-charges] asiento del pago moderador (venta ${payerSaleId}): ${e.message}`)));
+  }
+  return applied;
+}
+
+/** Asiento en borrador: Db 281505 (EPS) / Cr cartera de la EPS. */
+async function generateCopayCrossEntry(tenantId, sale, entry, userId) {
+  const { sequelize } = require('../../config/database');
+  const { createDraftEntry, getMappedAccountId } = require('../accounting/journalEntry.service');
+  const t = await sequelize.transaction();
+  try {
+    const third = await getMappedAccountId(tenantId, 'health_copay_third_party', t);
+    const receivable = await getMappedAccountId(tenantId, 'sale_receivable', t);
+    const result = await createDraftEntry(tenantId, {
+      branchId: sale.branch_id,
+      entryDate: entry.date,
+      sourceType: 'oc_copay_application',
+      sourceId: entry.copay_sale_id,
+      description: `Pago moderador acreditado a la factura ${sale.sale_number || sale.id} de la EPS`,
+      lines: [
+        { account_id: third, debit: entry.amount, credit: 0, description: 'Pago moderador recaudado para la EPS', third_party_id: sale.customer_id || null },
+        { account_id: receivable, debit: 0, credit: entry.amount, description: 'Pago moderador acreditado a la factura en salud', third_party_id: sale.customer_id || null },
+      ],
+      createdBy: userId || null,
+    }, t);
+    await t.commit();
+    return result;
+  } catch (e) {
+    await t.rollback();
+    throw e;
+  }
+}
+
 /**
  * Cuenta de ingreso para la consulta: la primera subcuenta 4165 (servicios de
  * salud, PUC) que acepte movimientos. Si el plan no la tiene, null: el
@@ -221,8 +335,13 @@ async function charge(tenantId, appointmentId, branchId, body, user) {
     if (copayAmount < 0 || copayAmount > amount) throw httpError(400, 'El pago moderador no puede superar la tarifa');
     if (copayConcept !== '05' && !(copayAmount > 0)) throw httpError(400, 'Escribe el valor del copago o la cuota moderadora');
   }
-  // Particular: paga todo ahora. Pagador: el paciente paga el moderador; el resto queda a crédito.
+  // Particular: paga todo ahora. Pagador: el paciente paga el moderador con
+  // su propia factura (SS-Recaudo) y la de la EPS queda a crédito por la tarifa.
   const paidAmount = billedTo === 'patient' ? amount : copayAmount;
+  const separateCopay = billedTo === 'payer' && copayAmount > 0;
+  if (separateCopay && !patient.customer_id) {
+    throw httpError(400, 'El paciente no tiene cliente para facturarle el pago moderador: complétalo en su ficha');
+  }
   const paymentMethod = paidAmount > 0 ? (body.payment_method || 'Efectivo') : 'Transferencia';
   const encounter = await OcEncounter.findOne({ where: { tenant_id: tenantId, appointment_id: a.id, status: { [Op.ne]: 'anulada' } }, attributes: ['id', 'started_at'] });
 
@@ -291,11 +410,52 @@ async function charge(tenantId, appointmentId, branchId, body, user) {
   };
 
   try {
+    // 1) Pago moderador: factura SS-Recaudo al paciente, pagada ya.
+    let copaySale = null;
+    if (separateCopay) {
+      if (!row.copay_sale_id) {
+        const product = await copayProduct(tenantId, copayConcept);
+        const payerCustomer = await Customer.findOne({ where: { id: customerId }, attributes: ['business_name', 'first_name', 'last_name', 'tax_id'] });
+        const payerName = payerCustomer ? (payerCustomer.business_name || [payerCustomer.first_name, payerCustomer.last_name].filter(Boolean).join(' ')) : '';
+        const created = await invoke(salesController.create, {
+          ...baseReq,
+          body: {
+            customer_id: patient.customer_id,
+            items: [{ product_id: product.id, item_type: 'service', quantity: 1, unit_price: copayAmount, discount_percentage: 0 }],
+            notes: `${COPAY_LABELS[copayConcept]} recaudado a favor de ${payerName}${payerCustomer?.tax_id ? ` (NIT ${payerCustomer.tax_id})` : ''} — ${TYPE_LABELS[a.appointment_type]}. Recurso de terceros (Res. 948 de 2026, SS-Recaudo).`,
+            document_type: 'factura',
+            payment_terms: 0,
+          },
+        });
+        if (!created.body?.success) return fail(created.body?.message || `No se pudo crear la factura del pago moderador (${created.statusCode})`);
+        await row.update({ copay_sale_id: created.body.data.id });
+      }
+      const { Sale } = require('../../models');
+      copaySale = await Sale.findOne({ where: { id: row.copay_sale_id, tenant_id: tenantId } });
+      if (copaySale.status === 'draft') {
+        const confirmedCopay = await invoke(salesController.confirm, {
+          ...baseReq,
+          params: { id: copaySale.id },
+          body: {
+            payment_method: paymentMethod,
+            paid_amount: copayAmount,
+            document_type: 'factura',
+            credit_days: 0,
+            bank_account_id: body.bank_account_id || undefined,
+            payment_splits: paymentMethod === 'mixed' ? body.payment_splits : undefined,
+          },
+        });
+        if (!confirmedCopay.body?.success) return fail(confirmedCopay.body?.message || `No se pudo confirmar la factura del pago moderador (${confirmedCopay.statusCode})`);
+        await copaySale.reload();
+      }
+    }
+
+    // 2) Factura de la consulta (al paciente particular o a la EPS).
     if (!row.sale_id) {
       const pname = [patient.first_name, patient.second_name, patient.first_last_name, patient.second_last_name].filter(Boolean).join(' ');
       const notes = [
         `${TYPE_LABELS[a.appointment_type]} — paciente ${pname} (${patient.document_type} ${patient.document_number})`,
-        billedTo === 'payer' && copayAmount > 0 ? `${COPAY_LABELS[copayConcept]} pagado por el paciente: ${copayAmount}` : null,
+        separateCopay ? `${COPAY_LABELS[copayConcept]} recaudado con la factura ${copaySale?.sale_number || ''} del paciente: ${copayAmount}` : null,
       ].filter(Boolean).join('\n');
       const created = await invoke(salesController.create, {
         ...baseReq,
@@ -310,19 +470,24 @@ async function charge(tenantId, appointmentId, branchId, body, user) {
       if (!created.body?.success) return fail(created.body?.message || `No se pudo crear la factura (${created.statusCode})`);
       await row.update({ sale_id: created.body.data.id });
     }
-    const confirmed = await invoke(salesController.confirm, {
+    const { Sale: SaleModel } = require('../../models');
+    const mainSale = await SaleModel.findOne({ where: { id: row.sale_id, tenant_id: tenantId }, attributes: ['id', 'status'] });
+    const confirmed = mainSale && mainSale.status !== 'draft' ? { body: { success: true, data: mainSale } } : await invoke(salesController.confirm, {
       ...baseReq,
       params: { id: row.sale_id },
       body: {
-        payment_method: paymentMethod,
-        paid_amount: paidAmount,
+        // Con pago moderador aparte, la factura de la EPS queda toda a crédito.
+        payment_method: separateCopay ? 'Transferencia' : paymentMethod,
+        paid_amount: separateCopay ? 0 : paidAmount,
         document_type: 'factura',
         credit_days: creditDays,
         bank_account_id: body.bank_account_id || undefined,
-        payment_splits: paymentMethod === 'mixed' ? body.payment_splits : undefined,
+        payment_splits: !separateCopay && paymentMethod === 'mixed' ? body.payment_splits : undefined,
       },
     });
     if (!confirmed.body?.success) return fail(confirmed.body?.message || `No se pudo confirmar la factura (${confirmed.statusCode})`);
+    // 3) Se acredita el pago moderador a la factura de la EPS (cruce con 281505).
+    if (separateCopay && copaySale) await applyCopayToPayerSale(tenantId, row.sale_id, copaySale, copayAmount, user.id);
     await row.update({ status: 'facturado', message: null });
     // Fase 6: el RIPS se genera cuando la DIAN acepta la factura (dianService,
     // asíncrono); lo pendiente queda en la bandeja RIPS.
@@ -350,6 +515,9 @@ async function list(tenantId, { branchId = null, from, to, timeZone }) {
     order: [['created_at', 'DESC']],
     limit: 1000,
   });
+  const copayIds = rows.map((r) => r.copay_sale_id).filter(Boolean);
+  const copaySales = copayIds.length ? await Sale.findAll({ where: { id: copayIds, tenant_id: tenantId }, attributes: ['id', 'sale_number', 'dian_invoice_number', 'status'] }) : [];
+  const copayById = new Map(copaySales.map((s) => [s.id, s.get({ plain: true })]));
   const totals = { tariffs: 0, particular: 0, copays: 0, payer_receivable: 0, failed: 0 };
   const data = rows.map((r) => {
     const x = r.get({ plain: true });
@@ -367,10 +535,11 @@ async function list(tenantId, { branchId = null, from, to, timeZone }) {
       patient_name: x.patient ? [x.patient.first_name, x.patient.second_name, x.patient.first_last_name, x.patient.second_last_name].filter(Boolean).join(' ') : null,
       customer_name: c ? (c.business_name || [c.first_name, c.last_name].filter(Boolean).join(' ')) : null,
       copay_label: COPAY_LABELS[x.copay_concept],
+      copay_sale: x.copay_sale_id ? copayById.get(x.copay_sale_id) || null : null,
     };
   });
   for (const k of ['tariffs', 'particular', 'copays', 'payer_receivable']) totals[k] = round2(totals[k]);
   return { data, totals };
 }
 
-module.exports = { listTariffs, setTariff, createDefaultTariffs, preview, charge, list, TYPE_LABELS, COPAY_LABELS };
+module.exports = { listTariffs, setTariff, createDefaultTariffs, preview, charge, list, applyCopayToPayerSale, copayProduct, TYPE_LABELS, COPAY_LABELS, COPAY_PRODUCTS };

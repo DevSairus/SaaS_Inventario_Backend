@@ -11,9 +11,9 @@ const { shouldHideRemisiones, economicSalesWhere, workOrderRemisionSqlCondition,
 // INVENTORY_VALUE_ROLES de DashboardPage.jsx) y en getSuggestions() más
 // abajo -- se centraliza acá para que getAlerts() también lo respete.
 const ALERT_CATEGORY_ROLES = {
-  inventory: ['admin', 'manager', 'seller', 'warehouse_keeper', 'inventory_lead', 'accountant'],
-  payables: ['admin', 'manager', 'accountant'],
-  advances: ['admin', 'manager', 'accountant', 'seller'],
+  inventory: ['admin', 'manager', 'seller', 'warehouse_keeper', 'inventory_lead', 'accountant', 'accounting_assistant'],
+  payables: ['admin', 'manager', 'accountant', 'accounting_assistant'],
+  advances: ['admin', 'manager', 'accountant', 'accounting_assistant', 'seller'],
 };
 // Ventas que cuentan en los KPIs: 'pending' = confirmada, 'completed' =
 // entregada -- mismo criterio que accounts-receivable.controller.js,
@@ -783,7 +783,7 @@ exports.getSuggestions = async (req, res) => {
 
     const suggestions = [];
 
-    if (readyOTsCount > 0 && canSee(['admin', 'manager', 'seller', 'accountant'])) {
+    if (readyOTsCount > 0 && canSee(['admin', 'manager', 'seller', 'accountant', 'accounting_assistant'])) {
       suggestions.push({
         id: 'ready_ots',
         title: `Facturar ${readyOTsCount} OT${readyOTsCount > 1 ? 's' : ''} lista${readyOTsCount > 1 ? 's' : ''}`,
@@ -792,7 +792,7 @@ exports.getSuggestions = async (req, res) => {
       });
     }
 
-    if (overduePayablesCount > 0 && canSee(['admin', 'manager', 'accountant'])) {
+    if (overduePayablesCount > 0 && canSee(['admin', 'manager', 'accountant', 'accounting_assistant'])) {
       suggestions.push({
         id: 'overdue_payables',
         title: `Pagar ${overduePayablesCount} factura${overduePayablesCount > 1 ? 's' : ''} vencida${overduePayablesCount > 1 ? 's' : ''}`,
@@ -810,7 +810,7 @@ exports.getSuggestions = async (req, res) => {
       });
     }
 
-    if (duePayablesCount > 0 && canSee(['admin', 'manager', 'accountant'])) {
+    if (duePayablesCount > 0 && canSee(['admin', 'manager', 'accountant', 'accounting_assistant'])) {
       suggestions.push({
         id: 'due_payables',
         title: `${duePayablesCount} factura${duePayablesCount > 1 ? 's' : ''} de proveedor por vencer pronto`,
@@ -819,7 +819,7 @@ exports.getSuggestions = async (req, res) => {
       });
     }
 
-    if (staleAdvancesCount > 0 && canSee(['admin', 'manager', 'accountant', 'seller'])) {
+    if (staleAdvancesCount > 0 && canSee(['admin', 'manager', 'accountant', 'accounting_assistant', 'seller'])) {
       suggestions.push({
         id: 'stale_advances',
         title: `Aplicar ${staleAdvancesCount} anticipo${staleAdvancesCount > 1 ? 's' : ''} de cliente pendiente${staleAdvancesCount > 1 ? 's' : ''}`,

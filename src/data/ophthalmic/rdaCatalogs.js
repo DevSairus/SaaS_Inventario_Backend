@@ -65,6 +65,7 @@ const CARE_ENVIRONMENTS = [
 // RETHUSqualification: P = profesión, Q = especialidad médica.
 const RETHUS_QUALIFICATIONS = [
   { code: 'P10', label: 'Optometría', profession: 'optometrist' },
+  { code: '006', label: 'Optometría', profession: 'optometrist' },
   { code: 'Q06', label: 'Oftalmología', profession: 'ophthalmologist' },
   { code: 'Q0601', label: 'Oftalmología oncológica', profession: 'ophthalmologist' },
   { code: 'Q0602', label: 'Oftalmología pediátrica', profession: 'ophthalmologist' },

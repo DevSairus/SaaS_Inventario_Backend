@@ -181,7 +181,10 @@ async function issue(tenantId, encounterId, branchId, body, userId) {
         city: city?.name || null,
       },
     };
-    return OcPrescription.create({ tenant_id: tenantId, ...payload, content_hash: sha256(payload) }, { transaction });
+    // Firma digital con el certificado de FE de la empresa (si lo tiene).
+    const hash = sha256(payload);
+    const sig = await require('./digitalSignature.service').signHash(tenantId, hash, new Date(payload.issued_at));
+    return OcPrescription.create({ tenant_id: tenantId, ...payload, content_hash: hash, ...sig }, { transaction });
   });
 }
 
@@ -336,7 +339,11 @@ async function buildPdf(tenantId, id, branchId = null) {
     .text(`${pro.document_type} ${pro.document_number}`, { width: 300 });
 
   doc.font('Helvetica').fontSize(7).fillColor(gray)
-    .text(`Verificación: ${rx.content_hash.slice(0, 16)} · Emitida ${new Date(rx.issued_at).toISOString()}`, 48, doc.page.height - 60, { width: W, align: 'center' });
+    .text(`Verificación: ${rx.content_hash.slice(0, 16)} · Emitida ${new Date(rx.issued_at).toISOString()}`, 48, doc.page.height - (rx.digital_signature ? 70 : 60), { width: W, align: 'center' });
+  if (rx.digital_signature && rx.signature_certificate) {
+    const c = rx.signature_certificate;
+    doc.text(`Firmada digitalmente con el certificado de ${c.organization || c.subject} (serie ${c.serial_number}, emitido por ${c.issuer})`, 48, doc.page.height - 60, { width: W, align: 'center' });
+  }
 
   if (annulment) {
     doc.save().rotate(-30, { origin: [doc.page.width / 2, doc.page.height / 2] })

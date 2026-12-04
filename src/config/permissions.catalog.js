@@ -10,12 +10,13 @@
 // locked: no se puede quitar al rol admin (evita que una empresa se quede
 // sin nadie que administre los permisos).
 
-const TENANT_ROLES = ['admin', 'manager', 'accountant', 'seller', 'warehouse_keeper', 'inventory_lead', 'technician', 'user', 'viewer'];
+const TENANT_ROLES = ['admin', 'manager', 'accountant', 'accounting_assistant', 'seller', 'warehouse_keeper', 'inventory_lead', 'technician', 'user', 'viewer'];
 
 const ROLE_LABELS = {
   admin: 'Administrador',
   manager: 'Gerente',
   accountant: 'Contador',
+  accounting_assistant: 'Auxiliar contable',
   seller: 'Vendedor',
   warehouse_keeper: 'Bodeguero',
   inventory_lead: 'Líder de inventarios',
@@ -120,5 +121,11 @@ const PERMISSIONS = [
 ];
 
 const PERMISSIONS_BY_KEY = Object.fromEntries(PERMISSIONS.map((p) => [p.key, p]));
+
+// El auxiliar contable parte con los mismos permisos por defecto del contador
+// (cada empresa los puede quitar en Ajustes → Roles y permisos).
+for (const p of PERMISSIONS) {
+  if (p.roles.includes('accountant') && !p.roles.includes('accounting_assistant')) p.roles.push('accounting_assistant');
+}
 
 module.exports = { TENANT_ROLES, ROLE_LABELS, PERMISSIONS, PERMISSIONS_BY_KEY };

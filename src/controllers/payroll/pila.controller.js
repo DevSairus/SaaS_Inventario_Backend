@@ -18,7 +18,7 @@ const parsePeriod = (q) => {
   return { year, month };
 };
 
-const ROLES = ['admin', 'super_admin', 'accountant', 'manager'];
+const ROLES = ['admin', 'super_admin', 'accountant', 'accounting_assistant', 'manager'];
 
 const preview = async (req, res) => {
   try {
@@ -52,7 +52,7 @@ const download = async (req, res) => {
 
 const { parsePilaFile, analyze, apply } = require('../../services/payroll/pila/pilaImport.service');
 // Importar cambia la ficha de empleados, proveedores y la configuración.
-const IMPORT_ROLES = ['admin', 'super_admin', 'accountant'];
+const IMPORT_ROLES = ['admin', 'super_admin', 'accountant', 'accounting_assistant'];
 
 const importAnalyze = async (req, res) => {
   try {

@@ -31,7 +31,9 @@ const icaCtrl = require('../../controllers/accounting/ica.controller');
 const simple2593Ctrl = require('../../controllers/accounting/simple2593.controller');
 const deferredRevenueCtrl = require('../../controllers/accounting/deferredRevenue.controller');
 const ivaProrrateoCtrl = require('../../controllers/accounting/ivaProrrateo.controller');
-const { checkRole } = require('../../middleware/auth');
+const { checkRole, denyRoles } = require('../../middleware/auth');
+// Acciones que el auxiliar contable no hace (contabilizar, cerrar, estructura del plan).
+const notAssistant = denyRoles('accounting_assistant');
 
 // Operaciones reservadas al personal de contabilidad (el router ya admite
 // también a manager, ver server.js).
@@ -45,10 +47,16 @@ const uploadStatement = multer({
 
 // Plan de cuentas
 router.get('/chart-of-accounts', chartOfAccountsCtrl.list);
+// Importación del plan de cuentas desde Excel (services/accounting/chartImport.service.js)
+const chartImportCtrl = require('../../controllers/accounting/chartImport.controller');
+const { keepTenantContext } = require('../../middleware/keepTenantContext');
+const uploadChartExcel = require('../../middleware/uploadProductsExcel');
+router.get('/chart-of-accounts/import/template', accountingStaff, chartImportCtrl.template);
+router.post('/chart-of-accounts/import', accountingStaff, notAssistant, keepTenantContext(uploadChartExcel.single('archivo')), chartImportCtrl.importFile);
 router.get('/chart-of-accounts/niif-rubros', chartOfAccountsCtrl.niifRubros);
-router.post('/chart-of-accounts', chartOfAccountsCtrl.create);
-router.put('/chart-of-accounts/:id', chartOfAccountsCtrl.update);
-router.delete('/chart-of-accounts/:id', chartOfAccountsCtrl.remove);
+router.post('/chart-of-accounts', notAssistant, chartOfAccountsCtrl.create);
+router.put('/chart-of-accounts/:id', notAssistant, chartOfAccountsCtrl.update);
+router.delete('/chart-of-accounts/:id', notAssistant, chartOfAccountsCtrl.remove);
 
 // Asientos contables
 router.get('/third-parties', journalEntriesCtrl.searchThirdParties);
@@ -56,14 +64,16 @@ router.get('/journal-entries', journalEntriesCtrl.list);
 router.get('/journal-entries/:id', journalEntriesCtrl.getById);
 router.post('/journal-entries', journalEntriesCtrl.create);
 router.put('/journal-entries/:id', journalEntriesCtrl.update);
-router.patch('/journal-entries/:id/post', journalEntriesCtrl.post);
-router.patch('/journal-entries/:id/void', journalEntriesCtrl.void);
-router.patch('/journal-entries/:id/reverse', journalEntriesCtrl.reverse);
+router.patch('/journal-entries/:id/post', notAssistant, journalEntriesCtrl.post);
+router.patch('/journal-entries/:id/void', notAssistant, journalEntriesCtrl.void);
+router.patch('/journal-entries/:id/reverse', notAssistant, journalEntriesCtrl.reverse);
+router.patch('/journal-entries/:id/lines/:lineId/account', accountingStaff, notAssistant, journalEntriesCtrl.changeLineAccount);
 
 // Migración de movimientos de una cuenta a otra (solo contabilidad)
 router.get('/account-migrations', accountingStaff, accountMigrationsCtrl.list);
+router.get('/account-migrations/third-parties', accountingStaff, accountMigrationsCtrl.thirdParties);
 router.post('/account-migrations/preview', accountingStaff, accountMigrationsCtrl.preview);
-router.post('/account-migrations', accountingStaff, accountMigrationsCtrl.execute);
+router.post('/account-migrations', accountingStaff, notAssistant, accountMigrationsCtrl.execute);
 
 // ICA por municipio: configuración, pre-liquidación y causación (escritura solo contabilidad)
 router.get('/ica/config', icaCtrl.getConfig);
@@ -91,7 +101,7 @@ router.get('/simple-2593/receipts', simple2593Ctrl.list);
 router.get('/simple-2593/export', simple2593Ctrl.exportExcel);
 router.put('/simple-2593', accountingStaff, simple2593Ctrl.save);
 router.post('/simple-2593/present', accountingStaff, simple2593Ctrl.present);
-router.post('/simple-2593/reopen', accountingStaff, simple2593Ctrl.reopen);
+router.post('/simple-2593/reopen', accountingStaff, notAssistant, simple2593Ctrl.reopen);
 
 // Terceros nuevos pendientes de revisión contable (3.2)
 router.get('/third-parties/pending-setup', thirdPartySetupCtrl.listPending);
@@ -104,21 +114,63 @@ router.get('/rounding-adjustments', roundingAdjustmentCtrl.list);
 
 // Mapeo de eventos -> cuentas
 router.get('/account-mappings', accountMappingsCtrl.list);
-router.post('/account-mappings', accountMappingsCtrl.create);
-router.put('/account-mappings/:event_type', accountMappingsCtrl.upsert);
-router.delete('/account-mappings/:event_type', accountMappingsCtrl.remove);
+router.post('/account-mappings', notAssistant, accountMappingsCtrl.create);
+router.put('/account-mappings/:event_type', notAssistant, accountMappingsCtrl.upsert);
+router.delete('/account-mappings/:event_type', notAssistant, accountMappingsCtrl.remove);
 router.get('/account-mappings/:event_type/audit', accountMappingsCtrl.auditHistory);
 
 // Períodos fiscales (cierre/reapertura)
 router.get('/fiscal-periods', fiscalPeriodsCtrl.list);
-router.patch('/fiscal-periods/:id/close', fiscalPeriodsCtrl.close);
-router.patch('/fiscal-periods/:id/reopen', fiscalPeriodsCtrl.reopen);
+router.patch('/fiscal-periods/:id/close', notAssistant, fiscalPeriodsCtrl.close);
+router.patch('/fiscal-periods/:id/reopen', notAssistant, fiscalPeriodsCtrl.reopen);
 
 // Cierre de ejercicio (año completo, traslada resultado a patrimonio)
-router.patch('/fiscal-years/:year/close', fiscalPeriodsCtrl.closeYear);
+router.patch('/fiscal-years/:year/close', notAssistant, fiscalPeriodsCtrl.closeYear);
 
 // Reportes financieros
 router.get('/reports/trial-balance', reportsCtrl.trialBalance);
+// Balance de comprobación con saldos, niveles, cuadre y detalle por tercero
+// (services/accounting/trialBalanceDetail.service.js).
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const tbParams = (q) => {
+  if (!DATE_RE.test(String(q.from || '')) || !DATE_RE.test(String(q.to || ''))) return 'from y to son obligatorios (YYYY-MM-DD)';
+  for (const k of ['branch_id', 'third_party_id', 'account_id']) if (q[k] && !UUID_RE.test(String(q[k]))) return `${k} inválido`;
+  return null;
+};
+router.get('/reports/trial-balance/detail', async (req, res) => {
+  const bad = tbParams(req.query);
+  if (bad) return res.status(400).json({ success: false, message: bad });
+  try {
+    const { trialBalanceDetail } = require('../../services/accounting/trialBalanceDetail.service');
+    const data = await trialBalanceDetail(req.tenant_id, { from: req.query.from, to: req.query.to, branchId: req.query.branch_id, thirdPartyId: req.query.third_party_id });
+    res.json({ success: true, data });
+  } catch (error) {
+    res.status(500).json({ success: false, message: 'Error al generar el balance de comprobación', error: process.env.NODE_ENV === 'production' ? undefined : error.message });
+  }
+});
+// Cuadre por tercero: contabilidad vs. Cuentas por Cobrar / por Pagar
+// (services/accounting/thirdPartyReconciliation.service.js). type=customer|supplier.
+router.get('/reports/third-party-reconciliation', async (req, res) => {
+  try {
+    const { reconcile } = require('../../services/accounting/thirdPartyReconciliation.service');
+    const data = await reconcile(req, req.query.type === 'supplier' ? 'supplier' : 'customer');
+    res.json({ success: true, data });
+  } catch (error) {
+    res.status(500).json({ success: false, message: 'Error al generar el cuadre por tercero', error: process.env.NODE_ENV === 'production' ? undefined : error.message });
+  }
+});
+router.get('/reports/trial-balance/third-parties', async (req, res) => {
+  const bad = tbParams(req.query) || (!req.query.account_id ? 'account_id es obligatorio' : null);
+  if (bad) return res.status(400).json({ success: false, message: bad });
+  try {
+    const { accountByThirdParty } = require('../../services/accounting/trialBalanceDetail.service');
+    const data = await accountByThirdParty(req.tenant_id, { accountId: req.query.account_id, from: req.query.from, to: req.query.to, branchId: req.query.branch_id });
+    res.json({ success: true, data });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ success: false, message: error.statusCode ? error.message : 'Error al generar el detalle por tercero', error: process.env.NODE_ENV === 'production' ? undefined : error.message });
+  }
+});
 router.get('/reports/balance-general', reportsCtrl.balanceGeneral);
 router.get('/reports/income-statement', reportsCtrl.incomeStatement);
 // Resultado contable por proyecto (dimensión de proyecto en las líneas, módulo Proyectos).
@@ -222,7 +274,7 @@ router.post('/opening-balances/payable', openingBalancesCtrl.createPayable);
 router.post('/opening-balances/account', openingBalancesCtrl.createAccount);
 router.post('/opening-balances/inventory', openingBalancesCtrl.createInventory);
 router.get('/opening-balances/bridge-status', openingBalancesCtrl.getBridgeStatus);
-router.post('/opening-balances/bridge-status/close', openingBalancesCtrl.closeBridge);
+router.post('/opening-balances/bridge-status/close', notAssistant, openingBalancesCtrl.closeBridge);
 router.post('/opening-balances/:id/void', openingBalancesCtrl.voidOpeningBalance);
 router.post('/opening-balances/:id/payments', openingBalancesCtrl.registerPayment);
 
@@ -247,6 +299,7 @@ router.post('/fixed-assets/:id/usage', fixedAssetsCtrl.usage);
 router.get('/loans/report', loansCtrl.report);
 router.get('/loans', loansCtrl.list);
 router.get('/loans/:id', loansCtrl.getById);
+router.post('/loans/preview', loansCtrl.preview);
 router.post('/loans', loansCtrl.create);
 router.post('/loans/:id/installments/:installmentId/pay', loansCtrl.payInstallment);
 

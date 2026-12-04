@@ -1848,6 +1848,14 @@ const registerRetentions = async (req, res) => {
       await transaction.rollback();
       return res.status(400).json({ success: false, message: 'Las retenciones no pueden ser negativas' });
     }
+    // Empresa del Régimen SIMPLE: el cliente solo le puede practicar ReteIVA.
+    if (retentions.retefuente > 0 || retentions.reteica > 0) {
+      const tenantRow = await Tenant.findByPk(tenantId, { attributes: ['tax_config'], transaction });
+      if (taxService.isSimpleRegime(tenantRow?.tax_config)) {
+        await transaction.rollback();
+        return res.status(400).json({ success: false, message: 'La empresa es del Régimen SIMPLE: no se le practica ReteFuente ni ReteICA, solo ReteIVA' });
+      }
+    }
     const amount = round2(retentions.retefuente + retentions.reteiva + retentions.reteica);
     if (amount <= 0) {
       await transaction.rollback();

@@ -611,6 +611,7 @@ const getAgingReport = async (req, res) => {
 };
 
 module.exports = {
+  receivableTotalsByCustomer, // cuadre contable por tercero (thirdPartyReconciliation.service.js)
   getAccountsReceivableSummary,
   listReceivableDocuments,
   getCustomerAccountsReceivable,

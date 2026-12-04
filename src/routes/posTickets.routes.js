@@ -6,7 +6,7 @@ const router = express.Router();
 const { checkRole } = require('../middleware/auth');
 const ctrl = require('../controllers/posTickets.controller');
 
-const TREASURY_ROLES = ['admin', 'manager', 'accountant', 'seller'];
+const TREASURY_ROLES = ['admin', 'manager', 'accountant', 'accounting_assistant', 'seller'];
 
 router.get('/sale/:id', ctrl.getSaleTicket);
 router.get('/receipt/:id', checkRole(...TREASURY_ROLES), ctrl.getReceiptTicket);

@@ -59,6 +59,7 @@ const User = sequelize.define('User', {
         'seller',
         'warehouse_keeper', 'inventory_lead',
         'accountant',
+        'accounting_assistant',
         'user',
         'viewer',
         'technician',

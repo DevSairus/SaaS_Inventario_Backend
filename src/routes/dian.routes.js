@@ -12,6 +12,8 @@ router.use(authMiddleware);
 // Documento Soporte: solo roles de gestión. Vendedores/técnicos solo pueden
 // emitir facturas/notas desde la venta (rutas de "Operaciones" sin checkRole).
 const mgmt = checkRole('admin', 'manager', 'accountant');
+// El auxiliar contable no cambia la configuración DIAN ni las resoluciones.
+const notAssistant = require('../middleware/auth').denyRoles('accounting_assistant');
 // Documento Soporte de gasto + listado → módulo Tesorería (mismo criterio que
 // /api/expenses en server.js); de compra → Inventario (/api/inventory/purchases).
 const treasury = requireModule('treasury');
@@ -19,18 +21,18 @@ const inventory = requireModule('inventory');
 
 // Configuración
 router.get('/config',                mgmt, ctrl.getConfig);
-router.put('/config',                mgmt, ctrl.updateConfig);
+router.put('/config',                mgmt, notAssistant, ctrl.updateConfig);
 
 // Catálogo DIVIPOLA (departamentos + municipios), para selectores
 router.get('/divipola',              ctrl.getDivipola);
 
 // Resoluciones
 router.get('/resolutions',                  mgmt, ctrl.getResolutions);
-router.post('/resolutions',                 mgmt, ctrl.createResolution);
-router.put('/resolutions/:id',              mgmt, ctrl.updateResolution);
-router.delete('/resolutions/:id',           mgmt, ctrl.deactivateResolution);
-router.post('/resolutions/:id/reactivate',  mgmt, ctrl.reactivateResolution);
-router.delete('/resolutions/:id/permanent', mgmt, ctrl.deleteResolution);
+router.post('/resolutions',                 mgmt, notAssistant, ctrl.createResolution);
+router.put('/resolutions/:id',              mgmt, notAssistant, ctrl.updateResolution);
+router.delete('/resolutions/:id',           mgmt, notAssistant, ctrl.deactivateResolution);
+router.post('/resolutions/:id/reactivate',  mgmt, notAssistant, ctrl.reactivateResolution);
+router.delete('/resolutions/:id/permanent', mgmt, notAssistant, ctrl.deleteResolution);
 
 // Operaciones sobre facturas
 router.post('/send/:saleId',             ctrl.sendInvoice);

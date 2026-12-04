@@ -41,7 +41,9 @@ const authMiddleware = (req, res, next) => {
 // Rol que, en las rutas que aún usan listas fijas de roles, se comporta como
 // otro. El Líder de inventarios hereda de bodeguero; en lo que ya pasó a
 // permisos por empresa (middleware/requirePermission.js) tiene los suyos.
-const ROLE_INHERITS = { inventory_lead: 'warehouse_keeper' };
+// Un rol hereda los accesos de otro (checkRole). El auxiliar contable hereda
+// los del contador; lo que no puede hacer se niega con denyRoles en la ruta.
+const ROLE_INHERITS = { inventory_lead: 'warehouse_keeper', accounting_assistant: 'accountant' };
 
 const checkRole = (...allowedRoles) => {
   return (req, res, next) => {
@@ -64,7 +66,20 @@ const checkRole = (...allowedRoles) => {
   };
 };
 
+/**
+ * Niega una acción a roles concretos aunque la hereden (p. ej. el auxiliar
+ * contable no contabiliza ni cierra períodos).
+ */
+const denyRoles = (...roles) => (req, res, next) => {
+  if (req.user && roles.includes(req.user.role)) {
+    return res.status(403).json({ success: false, code: 'FORBIDDEN', message: 'El auxiliar contable no puede realizar esta acción: la hace el contador o el administrador' });
+  }
+  return next();
+};
+
 module.exports = {
   authMiddleware,
   checkRole,
+  denyRoles,
+  ROLE_INHERITS,
 }

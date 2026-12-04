@@ -128,14 +128,17 @@ function computeRetentions({ profile, supplierProfile: sp, items, requested }) {
   const baseIva = items.reduce((s, i) => s + Number(i.tax_amount || 0), 0);
 
   const allowRenta = !(profile.regime === 'simple' || sp.is_autoretenedor || sp.is_simple || sp.is_exento);
+  // Régimen SIMPLE (la empresa o el proveedor): solo ReteIVA. No se practica
+  // ni se sufre ReteFuente ni ReteICA (el ICA va dentro del impuesto SIMPLE).
+  const allowIca = !(profile.regime === 'simple' || sp.is_simple || sp.is_exento);
   const allowIva = profile.is_agente_reteiva && !sp.is_gran_contribuyente && !sp.is_exento;
 
   if (sp.is_exento) {
     notes.push('Proveedor exento de retención: no se le practica ninguna.');
   } else {
-    if (profile.regime === 'simple') notes.push('Tu empresa está en el Régimen Simple: no practica retención en la fuente por renta.');
+    if (profile.regime === 'simple') notes.push('Tu empresa está en el Régimen SIMPLE: no practica ReteFuente ni ReteICA; solo ReteIVA si es agente.');
+    else if (sp.is_simple) notes.push('Proveedor del Régimen SIMPLE: no se le practica ReteFuente ni ReteICA; solo ReteIVA.');
     else if (sp.is_autoretenedor) notes.push('Proveedor autorretenedor de renta: ReteFuente en $0 (él mismo se retiene).');
-    else if (sp.is_simple) notes.push('Proveedor del Régimen Simple: no es sujeto de retención en la fuente por renta.');
     if (baseIva > 0) {
       if (!profile.is_agente_reteiva) notes.push('Tu empresa no es agente de ReteIVA: no se practica ReteIVA.');
       else if (sp.is_gran_contribuyente) notes.push('Proveedor gran contribuyente: no se le practica ReteIVA.');
@@ -150,6 +153,7 @@ function computeRetentions({ profile, supplierProfile: sp, items, requested }) {
       if (sp.is_exento) continue;
       if (r.code === '07' && !allowRenta) continue;
       if (r.code === '05' && !allowIva) continue;
+      if (r.code === '06' && !allowIca) continue;
       const hasBase = r.base !== undefined && r.base !== null && r.base !== '';
       const base = hasBase ? Math.max(Number(r.base) || 0, 0) : (r.code === '05' ? baseIva : baseSubtotal);
       const amount = round2(base * Number(r.rate) / (r.code === '06' ? 1000 : 100));
@@ -204,7 +208,7 @@ function computeRetentions({ profile, supplierProfile: sp, items, requested }) {
       }
     }
     // ── ReteICA (tarifa municipal del proveedor) ──
-    for (const ica of sp.ica.filter((r) => r.is_default !== false)) {
+    for (const ica of (allowIca ? sp.ica : []).filter((r) => r.is_default !== false)) {
       const minBase = Number(ica.min_base || 0);
       if (baseSubtotal < minBase) { notes.push(`ReteICA ${ica.concept || ''}: base menor a la mínima (${money(minBase)}).`); continue; }
       lines.push({

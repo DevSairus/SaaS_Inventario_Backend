@@ -15,7 +15,7 @@ const { storeAttachment, readAttachment, removeAttachment } = require('../servic
 
 // Roles con acceso a los documentos de proveedores (mismos que escriben proveedores
 // en routes/inventory/suppliers.routes.js): el RUT puede traer datos personales.
-const SUPPLIER_DOC_ROLES = ['admin', 'manager', 'warehouse_keeper', 'accountant', 'super_admin'];
+const SUPPLIER_DOC_ROLES = ['admin', 'manager', 'warehouse_keeper', 'accountant', 'accounting_assistant', 'super_admin'];
 
 // Documentos que admiten adjuntos: modelo + permiso extra para verlos (los
 // gastos solo los ve quien ve gastos).

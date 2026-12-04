@@ -378,7 +378,14 @@ exports.trialBalanceComparativeExport = async (req, res) => {
 exports.trialBalanceExport = async (req, res) => {
   try {
     const format = req.query.format === 'pdf' ? 'pdf' : 'excel';
-    const data = await fetchTrialBalance(req);
+    // Mismo contenido que la pantalla: saldo anterior, débitos, créditos y
+    // nuevo saldo, al nivel del PUC elegido (1 clase … 5 todas).
+    const base = await fetchTrialBalance(req); // valida from/to/tercero
+    const { trialBalanceDetail } = require('../../services/accounting/trialBalanceDetail.service');
+    const detail = await trialBalanceDetail(req.tenant_id, { from: base.from, to: base.to, branchId: req.query.branch_id, thirdPartyId: req.query.third_party_id });
+    const level = Math.min(Math.max(parseInt(req.query.level, 10) || 5, 1), 5);
+    const hideZero = req.query.hide_zero === 'true';
+    const data = { ...detail, rows: detail.rows.filter((r) => r.level <= level && !(hideZero && Math.abs(r.closing) < 0.01)), level };
     const name = generatedByName(req);
 
     if (format === 'excel') {

@@ -692,6 +692,23 @@ async function baseCesantiasDelAnio(tenantId, anio, t) {
     porEmpleado.set(d.employee_id, cur);
   }
 
+  // Saldo inicial (sistema anterior hasta la fecha de corte): base y días del
+  // año antes de Pitbox, y lo que allá ya se provisionó (para no causarlo dos veces).
+  const opening = await require('./payrollOpeningBalance.service').mapForYear(tenantId, anio, t);
+  if (opening.size) {
+    const missing = [...opening.keys()].filter((id) => !porEmpleado.has(id) && !liquidados.has(id));
+    const extra = missing.length ? await Employee.findAll({ where: { id: missing, tenant_id: tenantId }, transaction: t }) : [];
+    for (const e of extra) porEmpleado.set(e.id, { employee: e, base: 0, dias: 0 });
+    for (const [employeeId, o] of opening) {
+      const cur = porEmpleado.get(employeeId);
+      if (!cur || liquidados.has(employeeId)) continue;
+      if (cur.employee.salary_type === 'integral' || esAprendiz(cur.employee)) { porEmpleado.delete(employeeId); continue; }
+      cur.base += Number(o.base_prestacional) || 0;
+      cur.dias += Number(o.dias_trabajados) || 0;
+      cur.previo = { cesantias: Number(o.cesantias) || 0, intereses: Number(o.intereses_cesantias) || 0 };
+    }
+  }
+
   for (const cur of porEmpleado.values()) {
     cur.cesantias = round2(cur.base / 12);
     cur.intereses = round2(cur.cesantias * 0.12 * (Math.min(cur.dias, 360) / 360));
@@ -722,7 +739,10 @@ async function causarCesantiasAnuales(tenantId, anio, userId, t) {
   let totalCesantias = 0;
   let totalIntereses = 0;
   const credits = [];
-  for (const { employee, cesantias, intereses } of porEmpleado.values()) {
+  for (const { employee, cesantias: legalCes, intereses: legalInt, previo } of porEmpleado.values()) {
+    // Lo ya causado en el sistema anterior (saldo inicial) no se vuelve a causar.
+    const cesantias = round2(Math.max(0, legalCes - (previo?.cesantias || 0)));
+    const intereses = round2(Math.max(0, legalInt - (previo?.intereses || 0)));
     if (!cesantias) continue;
     totalCesantias = round2(totalCesantias + cesantias);
     totalIntereses = round2(totalIntereses + intereses);
@@ -798,7 +818,9 @@ async function ajustarProvisionesAnuales(tenantId, anio, userId, t) {
     const provisionAccount = acc(`payroll_provision:${c.key}`);
     let neto = 0;
     for (const e of porEmpleado.values()) {
-      const diff = round2(c.valor(e) - (provisionado.get(`${provisionAccount}|${e.employee.id}`) || 0));
+      // Provisionado = comprobantes de nómina del año + saldo inicial del sistema anterior.
+      const previo = c.key === 'cesantias' ? (e.previo?.cesantias || 0) : (e.previo?.intereses || 0);
+      const diff = round2(c.valor(e) - (provisionado.get(`${provisionAccount}|${e.employee.id}`) || 0) - previo);
       if (Math.abs(diff) < 0.01) continue;
       neto = round2(neto + diff);
       lines.push({

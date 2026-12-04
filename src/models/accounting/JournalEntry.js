@@ -32,6 +32,8 @@ const JournalEntry = sequelize.define(
         'payroll', 'payroll_provisions', 'payroll_payment', 'payroll_cesantias_year_end', 'payroll_provision_adjustment',
         // Módulo Proyectos: consumo de materiales en la obra y reclasificación de nómina
         'project_material', 'project_labor', 'project_retention',
+        // Consultorio: pago moderador (SS-Recaudo) acreditado a la factura de la EPS
+        'oc_copay_application',
       ]] },
     },
     source_id: { type: DataTypes.UUID, allowNull: true },

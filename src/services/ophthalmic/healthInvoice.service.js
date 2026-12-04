@@ -157,7 +157,23 @@ async function forSale(sale) {
   try {
     const { OcCharge, OcEncounter, OcClinicalRecord } = require('../../models/ophthalmic/OphthalmicModels');
     charge = await OcCharge.findOne({ where: { tenant_id: sale.tenant_id, sale_id: sale.id }, order: [['created_at', 'DESC']] });
-    if (!charge?.health_snapshot) return null;
+    if (!charge) {
+      // Factura del pago moderador al paciente (SS-Recaudo): sin extensión de
+      // salud; el ítem identifica a la EPS como mandante (DT2 §9.c).
+      const copayCharge = await OcCharge.findOne({ where: { tenant_id: sale.tenant_id, copay_sale_id: sale.id }, order: [['created_at', 'DESC']] });
+      if (!copayCharge) return null;
+      const { Customer } = require('../../models');
+      const payer = await Customer.findOne({ where: { id: copayCharge.customer_id }, attributes: ['id', 'tax_id', 'business_name', 'first_name', 'last_name'] });
+      return {
+        recaudo: {
+          concept: copayCharge.copay_concept,
+          payer_sale_id: copayCharge.sale_id,
+          mandante_nit: String(payer?.tax_id || '').replace(/[^0-9]/g, '') || null,
+          mandante_name: payer ? (payer.business_name || [payer.first_name, payer.last_name].filter(Boolean).join(' ')) : null,
+        },
+      };
+    }
+    if (!charge.health_snapshot) return null;
     const snap = charge.health_snapshot;
     // CUPS de la consulta (firmada) como código del ítem, si ya hay historia.
     let cups = null;
@@ -182,4 +198,22 @@ async function forSale(sale) {
   }
 }
 
-module.exports = { snapshotFor, prepaidPayments, extensionXml, prepaidXml, patchXml, forSale };
+/**
+ * Parche de la factura SS-Recaudo (pago moderador al paciente): tipo de
+ * operación y, en cada ítem, el grupo de mandato con el NIT de la EPS
+ * (cac:InformationContentProviderParty, al final de cac:Item según UBL 2.1).
+ */
+function patchRecaudoXml(xml, recaudo) {
+  let out = xml.replace(/<cbc:CustomizationID>[^<]*<\/cbc:CustomizationID>/, '<cbc:CustomizationID>SS-Recaudo</cbc:CustomizationID>');
+  if (recaudo?.mandante_nit) {
+    const { computeNitCheckDigit } = require('../dian/dianKitAdapter');
+    const dv = typeof computeNitCheckDigit === 'function' ? String(computeNitCheckDigit(recaudo.mandante_nit)) : '';
+    const party = '<cac:InformationContentProviderParty><cac:PowerOfAttorney><cac:AgentParty><cac:PartyIdentification>'
+      + `<cbc:ID schemeAgencyID="195" schemeAgencyName="CO, DIAN (Dirección de Impuestos y Aduanas Nacionales)"${dv ? ` schemeID="${dv}"` : ''} schemeName="31">${esc(recaudo.mandante_nit)}</cbc:ID>`
+      + '</cac:PartyIdentification></cac:AgentParty></cac:PowerOfAttorney></cac:InformationContentProviderParty>';
+    out = out.replace(/<\/cac:Item>/g, `${party}</cac:Item>`);
+  }
+  return out;
+}
+
+module.exports = { snapshotFor, prepaidPayments, extensionXml, prepaidXml, patchXml, patchRecaudoXml, forSale };

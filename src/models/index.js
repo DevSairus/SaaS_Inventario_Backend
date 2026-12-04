@@ -247,6 +247,7 @@ const PayrollNovedad = require('./payroll/PayrollNovedad');
 const PayrollSetting = require('./payroll/PayrollSetting');
 const PayrollPayment = require('./payroll/PayrollPayment');
 const PayrollVacationSettlement = require('./payroll/PayrollVacationSettlement');
+const PayrollOpeningBalance = require('./payroll/PayrollOpeningBalance');
 const PayrollPeriodEvent = require('./payroll/PayrollPeriodEvent');
 
 // ✅ NUEVO - Módulo de Soporte
@@ -1109,6 +1110,7 @@ PayrollSetting.belongsTo(User, { foreignKey: 'updated_by', as: 'updater' });
 
 // Nómina — liquidaciones de vacaciones fuera de período (6.5)
 PayrollVacationSettlement.belongsTo(Employee, { foreignKey: 'employee_id', as: 'employee' });
+PayrollOpeningBalance.belongsTo(Employee, { foreignKey: 'employee_id', as: 'employee' });
 PayrollVacationSettlement.belongsTo(PayrollPeriod, { foreignKey: 'payroll_period_id', as: 'period' });
 
 // Nómina — PayrollPayment (desembolsos) ↔ PayrollPeriod / BankAccount / PayrollDocument
@@ -1440,5 +1442,6 @@ module.exports = {
   PayrollSetting,
   PayrollPayment,
   PayrollVacationSettlement,
+  PayrollOpeningBalance,
   PayrollPeriodEvent,
 };

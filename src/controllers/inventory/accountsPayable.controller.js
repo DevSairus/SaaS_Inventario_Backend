@@ -460,6 +460,7 @@ const registerPayment = async (req, res) => {
 };
 
 module.exports = {
+  payableTotalsBySupplier, // cuadre contable por tercero (thirdPartyReconciliation.service.js)
   getAccountsPayableSummary,
   listPayableDocuments,
   getSupplierAccountsPayable,

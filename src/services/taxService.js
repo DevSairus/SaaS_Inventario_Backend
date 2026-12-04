@@ -189,6 +189,9 @@ function scaleRetentions(ret, preDiscountTotal, globalDiscount) {
   out.total = Math.round((out.retefuente.amount + out.reteiva.amount + out.reteica.amount) * 100) / 100;
   return out;
 }
+function isSimpleRegime(tenantConfig) {
+  return String(tenantConfig?.fiscal_profile?.regime || '').toLowerCase() === 'simple';
+}
 function isWithholdingAgent(cfg) {
   if (cfg.withholding_agent === true || cfg.withholding_agent === false) return cfg.withholding_agent;
   return String(cfg.document_type || '') === '31';
@@ -215,6 +218,9 @@ function calculateSaleRetentions(items, tenantConfig, cfg, baseOverrides, zero) 
   if (cfg.is_exento) return zero;
   if (tenantConfig.is_autoretenedor) return zero;
   if (!isWithholdingAgent(cfg)) return zero;
+  // Empresa del Régimen SIMPLE (art. 911 E.T.): no se le practica ReteFuente
+  // por renta ni ReteICA (el ICA va consolidado en el SIMPLE); solo ReteIVA.
+  const simple = isSimpleRegime(tenantConfig);
 
   const tenantDefault = (code) => tenantConfig.retentions?.find(r => r.code === code && r.enabled !== false);
   const own = (v) => (v === null || v === undefined || v === '' ? null : Number(v));
@@ -256,7 +262,8 @@ function calculateSaleRetentions(items, tenantConfig, cfg, baseOverrides, zero) 
   }
   // ReteIVA sobre el IVA de lo que sí supera el mínimo (el INC no es IVA).
   const reteiva = reteivaBase * reteivaRate / 100;
-  const reteica = Number(reteicaBase || 0) * reteicaRate / 1000;
+  const reteica = simple ? 0 : Number(reteicaBase || 0) * reteicaRate / 1000;
+  if (simple) { retefuente = 0; rfBase = 0; }
   // Tarifa efectiva de ReteFuente (bienes y servicios pueden ir a tarifas distintas).
   const rfRate = rfBase > 0 ? retefuente / rfBase * 100 : 0;
 
@@ -502,6 +509,7 @@ function taxLinesFromItems(items) {
 }
 
 module.exports = {
+  isSimpleRegime,
   taxLinesFromItems,
   scaleRetentions,
   customerRetentionConfig,

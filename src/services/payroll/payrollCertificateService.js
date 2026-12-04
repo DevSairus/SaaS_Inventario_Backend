@@ -150,8 +150,32 @@ function summarizeDocuments(documents) {
  */
 async function getAnnualCertificateSummary({ tenant_id, employee_id, year, models }) {
   const documents = await getAcceptedDocumentsForYear({ tenant_id, employee_id, year, models });
-  if (!documents.length) return null;
-  return { year, employee_id, ...summarizeDocuments(documents), documents };
+  const opening = (await require('./payrollOpeningBalance.service').mapForYear(tenant_id, year)).get(employee_id) || null;
+  if (!documents.length && !opening) return null;
+  const summary = summarizeDocuments(documents);
+  if (opening) addOpening(summary, opening);
+  return { year, employee_id, ...summary, documents, opening_balance: opening };
+}
+
+/**
+ * Suma al certificado lo pagado en el sistema anterior hasta la fecha de
+ * corte (saldo inicial de nómina), para que el formulario 220 cubra el año.
+ */
+function addOpening(summary, o) {
+  const n = (v) => Number(v) || 0;
+  summary.ingresos.ingresosLaboralesGravados += n(o.ingresos_gravados);
+  summary.ingresos.auxilioTransporte += n(o.auxilio_transporte);
+  summary.ingresos.cesantiasEIntereses += n(o.cesantias_pagadas);
+  summary.deducciones.aportesSalud += n(o.aportes_salud);
+  summary.deducciones.aportesPensionObligatoria += n(o.aportes_pension);
+  summary.deducciones.aportesPensionVoluntaria += n(o.pension_voluntaria);
+  summary.deducciones.aportesAFC += n(o.aportes_afc);
+  summary.deducciones.retencionFuente += n(o.retencion_fuente);
+  const devengado = n(o.ingresos_gravados) + n(o.auxilio_transporte) + n(o.cesantias_pagadas);
+  summary.totales.totalDevengados += devengado;
+  summary.devengadosPorConcepto['Saldo inicial (sistema anterior)'] = devengado;
+  summary.saldoInicial = { cutoff_date: o.cutoff_date, devengado };
+  return summary;
 }
 
 /**
@@ -195,6 +219,18 @@ async function listEmployeesWithCertificates({ tenant_id, year, models }) {
     entry.totalNeto += Number(doc.comprobante_total) || 0;
   }
 
+  // Empleados con saldo inicial del año aunque aún no tengan nómina en Pitbox.
+  const opening = await require('./payrollOpeningBalance.service').mapForYear(tenant_id, year);
+  const missing = [...opening.keys()].filter((id) => !byEmployee.has(id));
+  if (missing.length) {
+    const emps = await Employee.findAll({ where: { id: missing, tenant_id }, attributes: ['id', 'first_name', 'other_names', 'first_surname', 'second_surname', 'document_type', 'document_number'] });
+    for (const emp of emps) byEmployee.set(emp.id, { employee_id: emp.id, employee: emp, documentsCount: 0, totalDevengados: 0, totalNeto: 0 });
+  }
+  for (const [id, o] of opening) {
+    const entry = byEmployee.get(id);
+    if (entry) entry.totalDevengados += (Number(o.ingresos_gravados) || 0) + (Number(o.auxilio_transporte) || 0) + (Number(o.cesantias_pagadas) || 0);
+  }
+
   return Array.from(byEmployee.values()).sort((a, b) => {
     const nameA = `${a.employee.first_surname || ''} ${a.employee.first_name || ''}`;
     const nameB = `${b.employee.first_surname || ''} ${b.employee.first_name || ''}`;
@@ -207,4 +243,5 @@ module.exports = {
   summarizeDocuments,
   getAnnualCertificateSummary,
   listEmployeesWithCertificates,
+  addOpening,
 };
