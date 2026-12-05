@@ -98,10 +98,21 @@ async function saveToCrm(tenant, r) {
   }
   return runWithTenantSchema(tenant.schema_name || null, async () => {
     const { Customer, Opportunity, CustomerInteraction } = require('../../models');
-    const or = [{ email: r.email }];
-    if (r.telefono) or.push({ phone: r.telefono }, { mobile: r.telefono });
-    if (r.nit) or.push({ tax_id: r.nit });
-    let customer = await Customer.findOne({ where: { tenant_id: tenant.id, [Op.or]: or } });
+    // El cliente que ya exista: primero por NIT, luego por correo y luego por
+    // teléfono — nunca el de mostrador (CONSUMIDOR FINAL, NIT 222222222222):
+    // en ESC DataCore ese cliente tenía un correo real y la oportunidad de
+    // una solicitud quedó a su nombre (dic-2026).
+    const notGeneric = { [Op.or]: [{ tax_id: null }, { tax_id: { [Op.notRegexp]: '^2+$' } }] };
+    const lookups = [
+      r.nit && { tax_id: r.nit },
+      { email: r.email },
+      r.telefono && { [Op.or]: [{ phone: r.telefono }, { mobile: r.telefono }] },
+    ].filter(Boolean);
+    let customer = null;
+    for (const match of lookups) {
+      customer = await Customer.findOne({ where: { tenant_id: tenant.id, [Op.and]: [match, notGeneric] }, order: [['created_at', 'DESC']] });
+      if (customer) break;
+    }
     if (!customer) {
       const parts = r.nombre.split(' ');
       customer = await Customer.create({
