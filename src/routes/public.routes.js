@@ -138,6 +138,12 @@ router.get('/solar/:slug/irradiance', solarPublicLimiter, solarHandle(async (req
 }));
 router.post('/solar/:slug/estimate', solarPublicLimiter, solarHandle((req) => solarPublic.estimate(req.params.slug, req.body || {})));
 router.post('/solar/:slug/lead', solarLeadLimiter, solarHandle((req) => solarPublic.createLead(req.params.slug, req.body || {}, solarMeta(req))));
+
+// ── Solicitar demo (sitio público: modal y /registro) ────────────────────
+// Ver services/landing/demoRequest.service.js.
+const { demoRequestLimiter } = require('../middleware/rateLimiter');
+router.post('/demo-request', demoRequestLimiter, solarHandle((req) => require('../services/landing/demoRequest.service')
+  .createDemoRequest(req.body || {}, { ip: req.ip })));
 router.post('/solar/:slug/bill', solarOcrLimiter, solarBillUpload.single('file'), solarHandle((req) => solarPublic.readBill(req.params.slug, req.file, req.body || {}, solarMeta(req))));
 
 router.get('/blog', getPublicPosts);

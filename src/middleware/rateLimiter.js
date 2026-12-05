@@ -483,9 +483,12 @@ const solarLimiter = (prefix, windowMs, max, message) => rateLimit({
 });
 const solarPublicLimiter = solarLimiter('solar-public', 15 * 60 * 1000, 150, 'Demasiadas consultas. Intenta de nuevo en unos minutos');
 const solarLeadLimiter = solarLimiter('solar-lead', 60 * 60 * 1000, 10, 'Ya recibimos varias solicitudes desde tu conexión. Intenta más tarde o escríbenos directamente');
+// "Solicitar demo" del sitio público (services/landing/demoRequest.service.js).
+const demoRequestLimiter = solarLimiter('demo-request', 60 * 60 * 1000, 8, 'Ya recibimos varias solicitudes desde tu conexión. Escríbenos a info@esc-datacore.com');
 const solarOcrLimiter = solarLimiter('solar-ocr', 60 * 60 * 1000, 6, 'Llegaste al límite de facturas leídas por ahora: escribe tu consumo a mano');
 
 module.exports = {
+  demoRequestLimiter,
   solarPublicLimiter,
   solarLeadLimiter,
   solarOcrLimiter,
