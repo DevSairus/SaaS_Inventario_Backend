@@ -8,6 +8,7 @@ router.get('/current',        checkRole('admin', 'manager', 'accountant', 'selle
 router.post('/open',          checkRole('admin', 'manager', 'accountant', 'seller'), ctrl.openSession);
 router.get('/:id/summary',    checkRole('admin', 'manager', 'accountant', 'seller'), ctrl.getSessionSummary);
 router.get('/:id/payments',   checkRole('admin', 'manager', 'accountant', 'seller'), ctrl.getSessionPayments);
+router.get('/:id/method-report', checkRole('admin', 'manager', 'accountant', 'seller'), ctrl.getMethodReport);
 router.post('/:id/close',     checkRole('admin', 'manager', 'accountant', 'seller'), ctrl.closeSession);
 // Corregir un faltante después del cierre (dinero encontrado / empleado repone).
 router.post('/:id/adjustments', checkRole('admin', 'manager', 'accountant'), ctrl.addAdjustment);

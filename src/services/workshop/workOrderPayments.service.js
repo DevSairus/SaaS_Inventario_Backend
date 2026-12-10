@@ -50,7 +50,8 @@ async function moveToAdvances({ order, portions, tenantId, userId, branchId, rea
     const advance = await CustomerAdvance.create({
       tenant_id: tenantId,
       branch_id: payment.branch_id || branchId,
-      customer_id: order.customer_id,
+      // Conductor, si la OT tiene uno distinto al propietario: es quien paga.
+      customer_id: require('./workOrderBilling').billingCustomerId(order),
       advance_number: await generateAdvanceNumber(tenantId, transaction),
       amount: value,
       applied_amount: 0,

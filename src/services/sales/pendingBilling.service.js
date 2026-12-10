@@ -25,6 +25,8 @@ const logger = require('../../config/logger');
 const { Sale, SaleItem, WorkOrder, WorkOrderItem, Customer, Vehicle, User, Tenant } = require('../../models');
 const invoicing = require('./remisionInvoicing.service');
 const { isRemisionHidingEnabled } = require('../../utils/remisionVisibility');
+// OT con conductor distinto al propietario se facturan al conductor.
+const { billingCustomerId, billedToWhere } = require('../workshop/workOrderBilling');
 
 const { httpError } = invoicing;
 const OT_BILLABLE_STATUSES = ['listo', 'entregado'];
@@ -35,6 +37,14 @@ const OT_OPEN_STATUSES = ['recibido', 'en_proceso', 'en_espera'];
 // sus remisiones (ocultas) dejarían el ingreso sin verse: misma regla que el
 // botón de agrupar del historial de ventas.
 const groupingAvailable = (tenant) => invoicing.isEnabled(tenant) && !isRemisionHidingEnabled(tenant);
+// Por qué no se puede agrupar (el aviso lo explica en vez de quedarse callado):
+//   'remisiones_hidden' -- la empresa oculta las remisiones (solo superadmin la desactiva)
+//   'feature_off'       -- falta activar "Permitir facturar remisiones" en Configuración
+const groupingDisabledReason = (tenant) => {
+  if (isRemisionHidingEnabled(tenant)) return 'remisiones_hidden';
+  if (!invoicing.isEnabled(tenant)) return 'feature_off';
+  return null;
+};
 const round2 = (n) => Math.round((parseFloat(n) || 0) * 100) / 100;
 const personName = (u) => (u ? [u.first_name, u.last_name].filter(Boolean).join(' ') : null);
 
@@ -101,6 +111,7 @@ async function loadOrders(where) {
       { model: WorkOrderItem, as: 'items', attributes: ['id', 'approval_status'] },
       { model: Vehicle, as: 'vehicle', attributes: ['id', 'plate'], required: false },
       { model: User, as: 'technician', attributes: ['id', 'first_name', 'last_name'], required: false },
+      { model: Customer, as: 'customer', attributes: ['id', 'first_name', 'last_name', 'business_name'], required: false },
     ],
     order: [['completed_at', 'ASC'], ['order_number', 'ASC']],
   });
@@ -117,7 +128,7 @@ async function listPendingForCustomer({ tenantId, customerId, branchId = null })
 
   const branchOf = await orderBranchResolver(tenantId, branchId);
   const orders = await loadOrders({
-    tenant_id: tenantId, customer_id: customerId, sale_id: null, status: { [Op.in]: OT_BILLABLE_STATUSES },
+    tenant_id: tenantId, ...billedToWhere(customerId), sale_id: null, status: { [Op.in]: OT_BILLABLE_STATUSES },
   });
   const workOrders = [];
   for (const o of orders) {
@@ -127,6 +138,8 @@ async function listPendingForCustomer({ tenantId, customerId, branchId = null })
       order_number: o.order_number,
       status: o.status,
       vehicle_plate: o.vehicle?.plate || null,
+      // Se le factura como conductor: el vehículo es de otra persona.
+      owner_name: o.driver_customer_id ? customerName(o.customer) || null : null,
       technician_id: o.technician_id,
       technician_name: personName(o.technician),
       total_amount: round2(o.total_amount),
@@ -138,7 +151,8 @@ async function listPendingForCustomer({ tenantId, customerId, branchId = null })
     });
   }
 
-  const sales = await Sale.findAll({
+  // Con las remisiones ocultas no se listan (ni en este aviso).
+  const sales = isRemisionHidingEnabled(tenant) ? [] : await Sale.findAll({
     where: {
       tenant_id: tenantId,
       customer_id: customerId,
@@ -170,7 +184,7 @@ async function listPendingForCustomer({ tenantId, customerId, branchId = null })
   }
 
   const openOrders = await loadOrders({
-    tenant_id: tenantId, customer_id: customerId, sale_id: null, status: { [Op.in]: OT_OPEN_STATUSES },
+    tenant_id: tenantId, ...billedToWhere(customerId), sale_id: null, status: { [Op.in]: OT_OPEN_STATUSES },
   });
   const openWorkOrders = openOrders.map((o) => ({
     id: o.id,
@@ -183,6 +197,7 @@ async function listPendingForCustomer({ tenantId, customerId, branchId = null })
 
   return {
     enabled: groupingAvailable(tenant),
+    disabled_reason: groupingDisabledReason(tenant),
     open_work_orders: openWorkOrders,
     customer: { id: customer.id, name: customerName(customer), tax_id: customer.tax_id },
     work_orders: workOrders,
@@ -194,10 +209,13 @@ async function listPendingForCustomer({ tenantId, customerId, branchId = null })
 // ── Clientes con pendientes (pantalla "Pendientes por facturar") ─────────
 async function listCustomersWithPending({ tenantId }) {
   const [orderRows, saleRows] = await Promise.all([
+    // Sin GROUP BY: el cliente a facturar es el conductor si lo hay (se agrupa abajo).
     WorkOrder.findAll({
-      where: { tenant_id: tenantId, sale_id: null, status: { [Op.in]: OT_BILLABLE_STATUSES }, customer_id: { [Op.ne]: null } },
-      attributes: ['customer_id', [fn('COUNT', col('id')), 'count'], [fn('SUM', col('total_amount')), 'total']],
-      group: ['customer_id'],
+      where: {
+        tenant_id: tenantId, sale_id: null, status: { [Op.in]: OT_BILLABLE_STATUSES },
+        [Op.or]: [{ customer_id: { [Op.ne]: null } }, { driver_customer_id: { [Op.ne]: null } }],
+      },
+      attributes: ['customer_id', 'driver_customer_id', 'total_amount'],
       raw: true,
     }),
     Sale.findAll({
@@ -220,9 +238,9 @@ async function listCustomersWithPending({ tenantId }) {
     return byCustomer.get(id);
   };
   for (const r of orderRows) {
-    const e = entry(r.customer_id);
-    e.work_orders = Number(r.count);
-    e.total_amount = round2(e.total_amount + parseFloat(r.total || 0));
+    const e = entry(billingCustomerId(r));
+    e.work_orders += 1;
+    e.total_amount = round2(e.total_amount + parseFloat(r.total_amount || 0));
   }
   for (const r of saleRows) {
     const e = entry(r.customer_id);
@@ -261,7 +279,7 @@ async function billPending({ tenantId, user, branchId = null, workOrderIds = [],
 
   // Validación previa (todo o nada antes de cerrar la primera OT).
   const reasons = [];
-  const customerIds = new Set([...orders.map((o) => o.customer_id || null), ...remisiones.map((r) => r.customer_id || null)]);
+  const customerIds = new Set([...orders.map((o) => billingCustomerId(o)), ...remisiones.map((r) => r.customer_id || null)]);
   if (customerIds.has(null)) reasons.push('Todos los documentos deben tener un cliente registrado');
   else if (customerIds.size > 1) reasons.push('Todos los documentos deben ser del mismo cliente');
   for (const o of orders) reasons.push(...orderBlockers(o));

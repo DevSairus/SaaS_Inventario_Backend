@@ -391,6 +391,8 @@ const generateIntakeForm = async (res, order, tenant) => {
       ['CC/NIT',   c.tax_id || '—'],
       ['Teléfono', c.phone || c.mobile || '—'],
       ['Email',    c.email || '—'],
+      // Conductor distinto al propietario: a su nombre sale el documento.
+      ...(order.driver_customer_id && order.driver ? [['Conductor', `${order.driver.business_name || `${order.driver.first_name || ''} ${order.driver.last_name || ''}`.trim()}${order.driver.tax_id ? ` · ${order.driver.tax_id}` : ''}`]] : []),
     ].forEach(([lbl, val], i) => {
       const ry = y + 20 + i * 15;
       doc.font('Helvetica').fontSize(7.5).fillColor(C.gray).text(lbl, cx + 10, ry, { width: 60 });
@@ -599,6 +601,7 @@ const generateWorkOrderPDF = async (res, order, tenant) => {
       ['CC/NIT',   cu.tax_id || '—'],
       ['Teléfono', cu.phone || cu.mobile || '—'],
       ['Técnico',  order.technician ? `${order.technician.first_name} ${order.technician.last_name}` : '—'],
+      ...(order.driver_customer_id && order.driver ? [['Conductor', order.driver.business_name || `${order.driver.first_name || ''} ${order.driver.last_name || ''}`.trim()]] : []),
     ].forEach(([lbl, val], i) => {
       doc.font('Helvetica').fontSize(7.5).fillColor(C.gray).text(lbl, cx + 10, y + 20 + i * 14, { width: 60 });
       doc.font('Helvetica-Bold').fontSize(8).fillColor(C.dark).text(val, cx + 72, y + 20 + i * 14, { width: half - 80, ellipsis: true });
@@ -1029,6 +1032,7 @@ const generateTechSheetPDF = async (res, order, tenant) => {
       ['Nombre',   cName],
       ['Teléfono', cu.phone || cu.mobile || '—'],
       ['Técnico',  order.technician ? `${order.technician.first_name} ${order.technician.last_name}` : '—'],
+      ...(order.driver_customer_id && order.driver ? [['Conductor', order.driver.business_name || `${order.driver.first_name || ''} ${order.driver.last_name || ''}`.trim()]] : []),
     ].forEach(([lbl, val], i) => {
       doc.font('Helvetica').fontSize(7.5).fillColor(C.gray).text(lbl, cx + 10, y + 20 + i * 14, { width: 60 });
       doc.font('Helvetica-Bold').fontSize(8).fillColor(C.dark).text(val, cx + 72, y + 20 + i * 14, { width: half - 80, ellipsis: true });

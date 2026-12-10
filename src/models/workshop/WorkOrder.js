@@ -30,6 +30,14 @@ const WorkOrder = sequelize.define('WorkOrder', {
     references: { model: 'customers', key: 'id' },
     onDelete: 'SET NULL'
   },
+  // Conductor, si es distinto al propietario (customer_id): quien trae el
+  // vehículo y paga. La OT se factura a su nombre (services/workshop/workOrderBilling.js).
+  driver_customer_id: {
+    type: DataTypes.UUID,
+    allowNull: true,
+    references: { model: 'customers', key: 'id' },
+    onDelete: 'SET NULL'
+  },
   // Técnico asignado
   technician_id: {
     type: DataTypes.UUID,

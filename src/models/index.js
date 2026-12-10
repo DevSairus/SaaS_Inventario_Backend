@@ -685,6 +685,8 @@ Vehicle.hasMany(WorkOrder, { foreignKey: 'vehicle_id', as: 'work_orders' });
 // WorkOrder ↔ Customer
 WorkOrder.belongsTo(Customer, { foreignKey: 'customer_id', as: 'customer' });
 Customer.hasMany(WorkOrder, { foreignKey: 'customer_id', as: 'work_orders' });
+// Conductor distinto al propietario: la OT se factura a su nombre.
+WorkOrder.belongsTo(Customer, { foreignKey: 'driver_customer_id', as: 'driver' });
 
 // WorkOrder ↔ User (técnico)
 WorkOrder.belongsTo(User, { foreignKey: 'technician_id', as: 'technician' });

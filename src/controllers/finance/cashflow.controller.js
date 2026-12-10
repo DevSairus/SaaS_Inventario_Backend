@@ -204,6 +204,8 @@ const buildCashFlow = async (tenant_id, { from_date, to_date, branch_id, cash_se
         method: p.method || null,
         branch_id: p.branch_id || s.branch_id,
         cash_session_id: p.cash_session_id || null,
+        bank_account_id: p.bank_account_id || null,
+        at: p.date || null,
       });
     });
   });
@@ -226,6 +228,8 @@ const buildCashFlow = async (tenant_id, { from_date, to_date, branch_id, cash_se
         // que quedó guardada en el propio pago (ver registerPayment).
         branch_id: p.branch_id || null,
         cash_session_id: p.cash_session_id || null,
+        bank_account_id: p.bank_account_id || null,
+        at: p.date || null,
       });
     });
   });
@@ -252,6 +256,8 @@ const buildCashFlow = async (tenant_id, { from_date, to_date, branch_id, cash_se
       method: a.method || null,
       branch_id: a.branch_id,
       cash_session_id: a.cash_session_id || null,
+      bank_account_id: a.bank_account_id || null,
+      at: a.received_date || null,
     });
 
     // Salida: cada devolución de anticipo es un movimiento de caja de salida
@@ -267,6 +273,8 @@ const buildCashFlow = async (tenant_id, { from_date, to_date, branch_id, cash_se
         method: r.method || a.method || null,
         branch_id: r.branch_id || a.branch_id,
         cash_session_id: r.cash_session_id || null,
+        bank_account_id: r.bank_account_id || null,
+        at: r.date || null,
       });
     });
   });
@@ -287,6 +295,8 @@ const buildCashFlow = async (tenant_id, { from_date, to_date, branch_id, cash_se
         method: pay.method || null,
         branch_id: pay.branch_id || ob.branch_id,
         cash_session_id: pay.cash_session_id || null,
+        bank_account_id: pay.bank_account_id || null,
+        at: pay.date || null,
       });
     });
   });
@@ -363,6 +373,8 @@ const buildCashFlow = async (tenant_id, { from_date, to_date, branch_id, cash_se
         // Sede del pago (la de la caja donde se registró) si el documento no tiene.
         branch_id: p.branch_id || pay.branch_id || null,
         cash_session_id: pay.cash_session_id || null,
+        bank_account_id: pay.bank_account_id || null,
+        at: pay.date || null,
       });
     });
   });
@@ -380,6 +392,8 @@ const buildCashFlow = async (tenant_id, { from_date, to_date, branch_id, cash_se
         method: pay.method || null,
         branch_id: e.branch_id || pay.branch_id || null,
         cash_session_id: pay.cash_session_id || null,
+        bank_account_id: pay.bank_account_id || null,
+        at: pay.date || null,
       });
     });
   });

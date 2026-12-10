@@ -324,6 +324,60 @@ const getSessionPayments = async (req, res) => {
   }
 };
 
+// GET /api/cash-sessions/:id/method-report?format=json|pdf|xlsx
+// Informe de la caja discriminado y agrupado por medio de pago, con subtotal
+// por medio y gran total (ver services/finance/cashMethodReport.service.js).
+const getMethodReport = async (req, res) => {
+  try {
+    const tenant_id = req.user.tenant_id;
+    const session = await CashSession.findOne({
+      where: { id: req.params.id, tenant_id },
+      include: [
+        { model: Branch, as: 'branch', attributes: ['id', 'name', 'code'] },
+        { model: User, as: 'opener', attributes: ['id', 'first_name', 'last_name'] },
+        { model: User, as: 'closer', attributes: ['id', 'first_name', 'last_name'] },
+      ],
+    });
+    if (!session) return res.status(404).json({ success: false, message: 'Caja no encontrada' });
+
+    const cashFlow = await sessionCashFlow(session);
+    const transactions = filterBySession(cashFlow.allTransactions, session);
+
+    const bankIds = [...new Set(transactions.map((t) => t.bank_account_id).filter(Boolean))];
+    const bankNames = {};
+    if (bankIds.length) {
+      const { BankAccount } = require('../../models');
+      const banks = await BankAccount.findAll({ where: { id: bankIds, tenant_id }, attributes: ['id', 'bank_name', 'account_number', 'account_alias'] });
+      banks.forEach((b) => {
+        bankNames[b.id] = b.account_alias || `${b.bank_name} ···${String(b.account_number || '').slice(-4)}`;
+      });
+    }
+
+    const timeZone = req.tenant?.business_config?.timezone || 'America/Bogota';
+    const svc = require('../../services/finance/cashMethodReport.service');
+    const report = svc.groupTransactionsByMethod({
+      transactions, openingAmount: session.opening_amount, bankNames, timeZone, openedAt: session.opened_at,
+    });
+
+    const format = String(req.query.format || 'json').toLowerCase();
+    const generatedByName = `${req.user.first_name || ''} ${req.user.last_name || ''}`.trim();
+    if (format === 'pdf') {
+      return svc.generateMethodReportPdf(res, report, { tenant: req.tenant, session, generatedByName, timeZone });
+    }
+    if (format === 'xlsx') {
+      const buffer = await svc.generateMethodReportExcel(report, { tenant: req.tenant, session, timeZone });
+      res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      res.setHeader('Content-Disposition', `attachment; filename="caja-medios-${session.session_date}.xlsx"`);
+      return res.send(Buffer.from(buffer));
+    }
+    res.json({ success: true, data: { session, report } });
+  } catch (error) {
+    console.error('Error generando informe de caja por medio de pago:', error);
+    if (res.headersSent) return res.end();
+    res.status(500).json({ success: false, message: 'Error generando el informe de caja por medio de pago' });
+  }
+};
+
 const round2 = (n) => Math.round(Number(n || 0) * 100) / 100;
 // Faltante total del cierre (suma de las diferencias negativas, en positivo).
 function totalShortage(differences = {}) {
@@ -398,4 +452,4 @@ const addAdjustment = async (req, res) => {
   }
 };
 
-module.exports = { getCurrentSession, openSession, getSessionSummary, closeSession, listSessions, getSessionById, getSessionPayments, calculateExpected, normalizeMethod, addAdjustment, outstandingShortage, totalShortage };
+module.exports = { getCurrentSession, openSession, getSessionSummary, closeSession, listSessions, getSessionById, getSessionPayments, getMethodReport, calculateExpected, normalizeMethod, addAdjustment, outstandingShortage, totalShortage };

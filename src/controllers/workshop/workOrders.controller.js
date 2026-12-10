@@ -8,6 +8,8 @@ const {
   WorkshopBay, Branch,
 } = require('../../models');
 const { Op } = require('sequelize');
+const audit = require('../../utils/audit');
+const { billingCustomerId, billingCustomer } = require('../../services/workshop/workOrderBilling');
 const { plateConditions } = require('../../utils/searchText');
 const { createMovement } = require('../inventory/movements.controller');
 const { nextMovementNumber } = require('../../services/inventory/movementNumber.service');
@@ -88,6 +90,7 @@ const WO_SAFE_ATTRS = [
   'promised_at','completed_at','delivered_at','subtotal','tax_amount',
   'discount_type','discount_value','discount_amount','total_amount','paid_amount','payment_status','sale_id','notes','internal_notes',
   'created_by','created_at','updated_at','share_token','bay_id','status_changed_at',
+  'driver_customer_id',
 ];
 
 // Include para cargar el técnico responsable de cada ítem
@@ -270,6 +273,7 @@ const list = async (req, res) => {
       include: [
         { model: Vehicle,  as: 'vehicle',    attributes: ['id', 'plate', 'brand', 'model', 'year', 'color', 'vehicle_type', 'meter_unit'] },
         { model: Customer, as: 'customer',   attributes: ['id', 'first_name', 'last_name', 'business_name', 'phone'] },
+        { model: Customer, as: 'driver',     attributes: ['id', 'first_name', 'last_name', 'business_name', 'phone'], required: false },
         { model: User,     as: 'technician', attributes: ['id', 'first_name', 'last_name'] },
         WAREHOUSE_BRANCH_INCLUDE,
       ],
@@ -319,6 +323,7 @@ const getById = async (req, res) => {
       include: [
         { model: Vehicle,  as: 'vehicle' },
         { model: Customer, as: 'customer' },
+        { model: Customer, as: 'driver', required: false },
         { model: User,     as: 'technician', attributes: ['id', 'first_name', 'last_name', 'phone'] },
         { model: User,     as: 'creator_wo', attributes: ['id', 'first_name', 'last_name'] },
         WAREHOUSE_BRANCH_INCLUDE,
@@ -377,6 +382,22 @@ const getById = async (req, res) => {
 // atrás.
 
 /**
+ * Conductor de la OT (cliente a quien se factura si no es el propietario).
+ * '' / null / el mismo propietario => null. Lanza 404 si no es un cliente del
+ * tenant.
+ */
+async function resolveDriverId({ tenant_id, driverId, customerId, transaction }) {
+  if (!driverId || (customerId && String(driverId) === String(customerId))) return null;
+  const driver = await Customer.findOne({ where: { id: driverId, tenant_id }, attributes: ['id'], transaction });
+  if (!driver) {
+    const err = new Error('El conductor seleccionado no existe');
+    err.status = 404;
+    throw err;
+  }
+  return driver.id;
+}
+
+/**
  * Crea la OT dentro de `transaction` (no hace commit). Asume que vehicle_id y
  * customer_id ya fueron validados por el llamador.
  */
@@ -424,9 +445,14 @@ async function createWorkOrderCore({ tenant_id, user_id, branch_id, data, transa
     );
   }
 
+  const driverCustomerId = await resolveDriverId({
+    tenant_id, driverId: data.driver_customer_id, customerId: sanitizedCustomerId, transaction,
+  });
+
   return WorkOrder.create({
     tenant_id, order_number, vehicle_id,
     customer_id: sanitizedCustomerId,
+    driver_customer_id: driverCustomerId,
     technician_id: sanitizedTechnicianId,
     warehouse_id: sanitizedWarehouseId,
     bay_id: bayId,
@@ -483,6 +509,7 @@ async function finishWorkOrderCreation({ order, tenant_id, user_id, opportunity_
     include: [
       { model: Vehicle,  as: 'vehicle' },
       { model: Customer, as: 'customer' },
+      { model: Customer, as: 'driver', required: false },
       { model: User,     as: 'technician', attributes: ['id', 'first_name', 'last_name'] },
     ],
   });
@@ -915,7 +942,24 @@ const update = async (req, res) => {
       return res.status(400).json({ success: false, message: "discount_type debe ser 'fixed' o 'percentage'" });
     }
 
+    // Conductor: undefined = no se toca; '' / null = el conductor es el propietario.
+    let driverPatch = {};
+    if (req.body.driver_customer_id !== undefined) {
+      try {
+        driverPatch = {
+          driver_customer_id: await resolveDriverId({
+            tenant_id: req.user.tenant_id, driverId: req.body.driver_customer_id, customerId: customer_id || order.customer_id,
+          }),
+        };
+      } catch (e) {
+        return res.status(e.status || 400).json({ success: false, message: e.message });
+      }
+    } else if (customer_id && order.driver_customer_id && String(customer_id) === String(order.driver_customer_id)) {
+      driverPatch = { driver_customer_id: null }; // el conductor pasó a ser el propietario
+    }
+
     await order.update({
+      ...driverPatch,
       customer_id, vehicle_id,
       technician_id, warehouse_id, promised_at,
       problem_description, diagnosis, work_performed,
@@ -938,6 +982,43 @@ const update = async (req, res) => {
   } catch (error) {
     logger.error('Error actualizando OT:', error);
     res.status(500).json({ success: false, message: 'Error al actualizar la orden' });
+  }
+};
+
+// ── CONDUCTOR ─────────────────────────────────────────────────────────────────
+// PATCH /work-orders/:id/driver { driver_customer_id | null }
+// Se puede cambiar mientras la OT no tenga documento generado (también en
+// "listo", justo antes de facturar): solo decide a nombre de quién sale.
+const setDriver = async (req, res) => {
+  try {
+    const tenant_id = req.user.tenant_id;
+    const order = await WorkOrder.findOne({ where: { id: req.params.id, tenant_id } });
+    if (!order) return res.status(404).json({ success: false, message: 'Orden no encontrada' });
+    if (order.sale_id) {
+      return res.status(400).json({ success: false, message: 'La OT ya tiene documento generado: el conductor ya no se puede cambiar' });
+    }
+    if (order.status === 'cancelado') {
+      return res.status(400).json({ success: false, message: 'La OT está cancelada' });
+    }
+    const driverId = await resolveDriverId({
+      tenant_id, driverId: req.body?.driver_customer_id, customerId: order.customer_id,
+    });
+    const previous = order.driver_customer_id || null;
+    await order.update({ driver_customer_id: driverId });
+    if (previous !== driverId) {
+      setImmediate(() => audit({
+        tenant_id, user_id: req.user.id, action: 'WORK_ORDER_DRIVER_CHANGED', entity: 'work_order', entity_id: order.id,
+        changes: { driver_customer_id: { from: previous, to: driverId } }, req,
+      }));
+    }
+    const driver = driverId
+      ? await Customer.findOne({ where: { id: driverId, tenant_id } })
+      : null;
+    res.json({ success: true, data: { driver_customer_id: driverId, driver } });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ success: false, message: error.message });
+    logger.error('Error cambiando conductor de la OT:', error);
+    res.status(500).json({ success: false, message: 'Error al cambiar el conductor' });
   }
 };
 
@@ -1073,6 +1154,7 @@ const changeStatus = async (req, res) => {
       include: [
         { model: Vehicle,  as: 'vehicle' },
         { model: Customer, as: 'customer' },
+        { model: Customer, as: 'driver', required: false },
         { model: User,     as: 'technician', attributes: ['id', 'first_name', 'last_name', 'phone'] },
         { model: User,     as: 'creator_wo', attributes: ['id', 'first_name', 'last_name'] },
         { model: Warehouse,as: 'warehouse',  attributes: ['id', 'name'] },
@@ -1300,6 +1382,7 @@ const revertStatus = async (req, res) => {
       include: [
         { model: Vehicle,  as: 'vehicle' },
         { model: Customer, as: 'customer' },
+        { model: Customer, as: 'driver', required: false },
         { model: User,     as: 'technician', attributes: ['id', 'first_name', 'last_name', 'phone'] },
         { model: User,     as: 'creator_wo', attributes: ['id', 'first_name', 'last_name'] },
         { model: Warehouse,as: 'warehouse',  attributes: ['id', 'name'] },
@@ -2695,6 +2778,7 @@ async function generateSaleCore(req) {
         { model: WorkOrderItem, as: 'items' },
         { model: Vehicle,       as: 'vehicle' },
         { model: Customer,      as: 'customer' },
+        { model: Customer,      as: 'driver', required: false },
         { model: User,          as: 'technician', attributes: ['id', 'first_name', 'last_name'], required: false },
       ],
       transaction,
@@ -2739,8 +2823,8 @@ async function generateSaleCore(req) {
     if (document_type === 'factura') {
       const { checkReadiness } = require('../../services/dian/customerDianReadiness');
       const { ready, missing } = checkReadiness({
-        customer_city_code: order.customer?.city_code,
-        customer_document_type: order.customer?.document_type,
+        customer_city_code: billingCustomer(order)?.city_code,
+        customer_document_type: billingCustomer(order)?.document_type,
       });
       if (!ready) {
         await transaction.rollback();
@@ -2748,7 +2832,7 @@ async function generateSaleCore(req) {
           success: false,
           code: 'DIAN_CUSTOMER_INCOMPLETE',
           message: `No se puede facturar: falta ${missing.map(m => m.label).join(', ')} en la ficha del cliente. Complétala e intenta de nuevo.`,
-          customerId: order.customer_id,
+          customerId: billingCustomerId(order),
           missingFields: missing.map(m => m.key),
         });
       }
@@ -2792,7 +2876,7 @@ async function generateSaleCore(req) {
       sale_number = await generateSaleNumber(tenant_id, 'remision', transaction);
     }
 
-    const customer     = order.customer;
+    const customer     = billingCustomer(order); // conductor, si la OT tiene uno distinto al propietario
     const customerName = customer
       ? (customer.business_name || `${customer.first_name} ${customer.last_name}`)
       : 'Cliente General';
@@ -2840,10 +2924,10 @@ async function generateSaleCore(req) {
     // cálculo que sales.controller.js#create; antes este flujo no lo hacía).
     const taxService = require('../../services/taxService');
     let retentions = { retefuente: { rate: 0, amount: 0 }, reteiva: { rate: 0, amount: 0 }, reteica: { rate: 0, amount: 0 }, total: 0 };
-    if (order.customer) {
+    if (customer) {
       retentions = aiuResult
-        ? taxService.calculateRetentions(aiuService.aiuTaxLines(aiuResult, aiu), tenantTaxConfig, taxService.customerRetentionConfig(order.customer), 'sale', aiuService.aiuRetentionBases(aiuResult, aiu))
-        : taxService.calculateRetentions(saleLines, tenantTaxConfig, taxService.customerRetentionConfig(order.customer));
+        ? taxService.calculateRetentions(aiuService.aiuTaxLines(aiuResult, aiu), tenantTaxConfig, taxService.customerRetentionConfig(customer), 'sale', aiuService.aiuRetentionBases(aiuResult, aiu))
+        : taxService.calculateRetentions(saleLines, tenantTaxConfig, taxService.customerRetentionConfig(customer));
     }
     // El descuento de la OT se resta después de impuestos: baja la base de las retenciones.
     retentions = taxService.scaleRetentions(retentions, saleSubtotal + saleTaxAmount, saleTotalAmount < saleSubtotal + saleTaxAmount ? saleSubtotal + saleTaxAmount - saleTotalAmount : 0);
@@ -2875,7 +2959,7 @@ async function generateSaleCore(req) {
       }
       const excess = woPayments.round2(available - inSale);
       if (excess <= 0) return p;
-      if (!order.customer_id) {
+      if (!billingCustomerId(order)) {
         logger.warn(`[workOrders] OT ${order.order_number}: abono ${p.payment_id} excede lo facturado en ${excess} y la OT no tiene cliente para dejarlo como anticipo`);
         return p;
       }
@@ -2890,7 +2974,7 @@ async function generateSaleCore(req) {
       branch_id: saleBranchId || null,
       sale_number,
       document_type,
-      customer_id:      order.customer_id,
+      customer_id:      billingCustomerId(order),
       customer_name:    customerName,
       customer_phone:   customer?.phone  || null,
       customer_email:   customer?.email  || null,
@@ -3504,6 +3588,7 @@ async function getOrderWithTenant(id, tenant_id) {
     include: [
       { model: Vehicle,       as: 'vehicle' },
       { model: Customer,      as: 'customer' },
+      { model: Customer,      as: 'driver', required: false },
       { model: User,          as: 'technician', attributes: ['id', 'first_name', 'last_name', 'phone'] },
       { model: WorkOrderItem, as: 'items',
         include: [
@@ -4119,4 +4204,4 @@ const sendWhatsApp = async (req, res) => {
     res.status(error.status || 500).json({ success: false, message: error.message || 'Error al generar enlace de WhatsApp' });
   }
 }
-module.exports = { list, getById, create, update, changeStatus, revertStatus, addItem, updateItem, removeItem, addCombo, updateCombo, removeCombo, generateSale, generateSaleCore, uploadPhotos, deletePhoto, productivity, generatePDF, updateChecklist, getReport, generateShareToken, getPublicOrder, sendWhatsApp, registerPayment, getPaymentHistory, sendQuoteRequest, resendQuoteRequest, applyApprovedItems, respondQuoteRequest, getPendingQuoteNotifications, markQuoteNotificationSeen, markAllQuoteNotificationsSeen, getWorkshopQuotes, listWorkshopQuoteRows, listDiagnosisMarks, addDiagnosisMark, updateDiagnosisMark, removeDiagnosisMark, generateItemsFromMarks, convertQuoteToWorkOrder, quickCreate };
+module.exports = { list, getById, create, update, setDriver, changeStatus, revertStatus, addItem, updateItem, removeItem, addCombo, updateCombo, removeCombo, generateSale, generateSaleCore, uploadPhotos, deletePhoto, productivity, generatePDF, updateChecklist, getReport, generateShareToken, getPublicOrder, sendWhatsApp, registerPayment, getPaymentHistory, sendQuoteRequest, resendQuoteRequest, applyApprovedItems, respondQuoteRequest, getPendingQuoteNotifications, markQuoteNotificationSeen, markAllQuoteNotificationsSeen, getWorkshopQuotes, listWorkshopQuoteRows, listDiagnosisMarks, addDiagnosisMark, updateDiagnosisMark, removeDiagnosisMark, generateItemsFromMarks, convertQuoteToWorkOrder, quickCreate };

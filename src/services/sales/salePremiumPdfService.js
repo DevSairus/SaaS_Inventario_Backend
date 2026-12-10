@@ -395,7 +395,7 @@ async function generatePremiumSalePDFBuffer(sale, tenant, { downloadImage, drawD
     doc.font('Helvetica-Bold').fontSize(9.2).fillColor(C.ink).text(`${component ? '– ' : ''}${name}`, descX, ty, { width: descW });
     doc.font('Helvetica').fontSize(7).fillColor(C.muted).text(sub, descX, ty + nameH + 2, { width: descW });
     doc.font('Helvetica').fontSize(9).fillColor(C.slate)
-      .text(String(qty), COL.qty[0], ty, { width: COL.qty[1], align: 'center' })
+      .text(qty.toLocaleString('es-CO', { maximumFractionDigits: 2 }), COL.qty[0], ty, { width: COL.qty[1], align: 'center' })
       .text(COP(unit), COL.price[0], ty, { width: COL.price[1] - 4, align: 'right' });
     if (showTaxCol) {
       // IVA de la línea ("Excl." si no causa IVA, "Exento" si es 0 %) y,
