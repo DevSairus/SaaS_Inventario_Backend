@@ -343,75 +343,33 @@ async function voidSaleCore({ sale_id, tenant_id, user_id, branch_id = null, ite
       logger.warn('[VOID] No se pudo actualizar OT:', woErr.message);
     }
 
-    // ── 7. Nota crédito DIAN (async) ──────────────────────────────────────────
+    // ── 7. Nota crédito DIAN ──────────────────────────────────────────────────
+    // Mismo camino que aprobar una devolución (customerReturns.controller.js#
+    // issueReturnCreditNote): crea el documento nota_credito en Ventas, lo
+    // liga a la devolución (credit_note_sale_id) y lo envía a la DIAN. Antes
+    // se armaba un payload suelto y se mandaba directo: no quedaba documento
+    // en Ventas ni vínculo, y la devolución seguía pidiendo su nota crédito.
+    // Solo si la factura está aceptada por la DIAN; si no, se crea después
+    // desde el detalle de la devolución.
     let dian_status = 'not_applicable';
+    let credit_note_sale_id = null;
+    let credit_note_warning = null;
 
     if (sale.document_type === 'factura') {
-      dian_status = 'pending';
-      setImmediate(async () => {
-        try {
-          const dianService = require('../../services/dian/dianService');
-          const { Tenant }  = require('../../models');
-          const tenant          = await Tenant.findByPk(tenant_id);
-
-          const creditNotePayload = {
-            id:               customerReturn.id,
-            sale_number:      return_number,
-            document_type:    'nota_credito',
-            customer_id:      sale.customer_id,
-            customer_name:    sale.customer_name,
-            customer_tax_id:  sale.customer_tax_id,
-            customer_email:   sale.customer_email,
-            customer_address: sale.customer_address,
-            customer_city_code:       sale.customer_city_code,
-            customer_city_name:       sale.customer_city_name,
-            customer_department_name: sale.customer_department_name,
-            customer_document_type:   sale.customer_document_type,
-            sale_date:        new Date(),
-            subtotal,
-            tax_amount:       tax,
-            // Neto del descuento global: el XML lo lleva como AllowanceCharge
-            // de documento, igual que la factura (dianKitAdapter.applyGlobalDiscount).
-            global_discount_amount: discount,
-            total_amount:     returnTotal,
-            discount_amount:  0,
-            payment_method:   sale.payment_method,
-            notes:            `Nota crédito por devolución ${return_number}. Ref: ${sale.sale_number}`,
-            // Referencia a la factura original (requerida por resolveNoteReference)
-            reference_sale_id:          sale.id,
-            reference_invoice_number:   sale.dian_invoice_number || sale.sale_number,
-            reference_invoice_cufe:     sale.cufe || sale.uuid,
-            reference_invoice_date:     sale.sale_date,
-            billing_reference: {
-              sale_number: sale.sale_number,
-              sale_date:   sale.sale_date,
-              cufe:        sale.cufe || sale.uuid,
-            },
-            items: validatedItems.map(item => ({
-              product_id:          item.product_id,
-              product_name:        item._saleItem.product_name,
-              product_sku:         item._saleItem.product_sku,
-              quantity:            item.quantity,
-              unit_price:          item.unit_price,
-              discount_amount:     0,
-              discount_percentage: 0,
-              tax_percentage:      item._saleItem.tax_percentage || 0,
-              iva_status:          item._saleItem.iva_status || null,
-              tax_amount:          item._iva,
-              inc_rate:            item._saleItem.inc_rate || 0,
-              inc_amount:          item._inc,
-              subtotal:            item.subtotal,
-              total:               item.total,
-            })),
-            tenant_id,
-          };
-
-          await dianService.sendCreditNoteToDian(creditNotePayload, tenant);
-          logger.info(`[VOID] Nota crédito ${return_number} enviada a DIAN`);
-        } catch (err) {
-          logger.error(`[VOID] Error enviando nota crédito ${return_number} a DIAN:`, err.message);
+      try {
+        const { issueReturnCreditNote } = require('./customerReturns.controller');
+        customerReturn.items = await CustomerReturnItem.findAll({ where: { return_id: customerReturn.id } });
+        const note = await issueReturnCreditNote(customerReturn, tenant_id, user_id);
+        if (note) {
+          dian_status = 'pending';
+          credit_note_sale_id = note.id;
+        } else if (sale.cufe && sale.dian_status !== 'accepted') {
+          credit_note_warning = 'La factura todavía no está aceptada por la DIAN, así que no se emitió la nota crédito. Cuando la DIAN la acepte, créala desde el detalle de la devolución.';
         }
-      });
+      } catch (err) {
+        logger.error(`[VOID] No se pudo crear la nota crédito de ${return_number}:`, err.message);
+        credit_note_warning = `Devolución registrada, pero no se pudo crear la nota crédito: ${err.message}. Reintenta desde el detalle de la devolución.`;
+      }
     }
 
     // ── 8. Alertas de stock ───────────────────────────────────────────────────
@@ -425,6 +383,8 @@ async function voidSaleCore({ sale_id, tenant_id, user_id, branch_id = null, ite
       total_amount:       returnTotal,
       items_count:        validatedItems.length,
       dian_status,
+      credit_note_sale_id,
+      credit_note_warning,
       document_type:      sale.document_type,
       work_order_updated: workOrderUpdated,
     };
@@ -462,15 +422,18 @@ const voidSale = async (req, res) => {
 
     return res.status(201).json({
       success: true,
-      message: result.document_type === 'factura'
-        ? 'Devolución registrada. Nota crédito en proceso de envío a DIAN.'
-        : 'Devolución registrada e inventario ajustado exitosamente.',
+      message: result.credit_note_warning
+        || (result.credit_note_sale_id
+          ? 'Devolución registrada. Nota crédito creada, envío a DIAN en proceso.'
+          : 'Devolución registrada e inventario ajustado exitosamente.'),
       data: {
         return_number:       result.return_number,
         return_id:           result.return_id,
         total_amount:        result.total_amount,
         items_count:         result.items_count,
         dian_status:         result.dian_status,
+        credit_note_sale_id: result.credit_note_sale_id,
+        credit_note_warning: result.credit_note_warning,
         document_type:       result.document_type,
         work_order_updated:  result.work_order_updated,
       },
