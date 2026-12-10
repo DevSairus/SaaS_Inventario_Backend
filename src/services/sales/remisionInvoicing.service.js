@@ -31,7 +31,7 @@ const { Op } = require('sequelize');
 const { sequelize } = require('../../config/database');
 const logger = require('../../config/logger');
 const {
-  Sale, SaleItem, Customer, Product, Vehicle, Tenant, DianResolution, CustomerReturn,
+  Sale, SaleItem, Customer, Product, Vehicle, Tenant, DianResolution, CustomerReturn, WorkOrder,
 } = require('../../models');
 
 const { resolvePaymentTerms, toDateOnly } = require('./paymentTerms.service');
@@ -271,6 +271,14 @@ async function consolidateRemisiones({ saleIds, tenantId, userId, notes }) {
   if (aiu.length) reasons.push(`${aiu.join(', ')} es factura AIU: factúrala individualmente`);
   const globalDiscount = remisiones.filter((r) => parseFloat(r.global_discount_amount || 0) > 0).map((r) => r.sale_number);
   if (globalDiscount.length) reasons.push(`${globalDiscount.join(', ')} tiene descuento global: factúrala individualmente`);
+  // Descuento del documento que no está en las líneas (el descuento general
+  // de una OT pasa así a su remisión): la factura agrupada copia las líneas,
+  // y el XML no lo llevaría -- el total a pagar no cuadraría.
+  const docDiscount = remisiones.filter((r) => {
+    const lines = (r.items || []).reduce((s, i) => s + parseFloat(i.discount_amount || 0), 0);
+    return parseFloat(r.discount_amount || 0) - lines > 0.01;
+  }).map((r) => r.sale_number);
+  if (docDiscount.length) reasons.push(`${docDiscount.join(', ')} tiene un descuento general: factúrala individualmente`);
   if (reasons.length > 0) throw httpError(400, reasons.join('. '));
 
   const allItems = remisiones.flatMap((r) => r.items.filter((i) => i.approval_status !== 'rechazado'));
@@ -295,6 +303,30 @@ async function consolidateRemisiones({ saleIds, tenantId, userId, notes }) {
     paymentTerms: customer?.payment_terms,
   });
   const remisionNumbers = remisiones.map((r) => r.sale_number);
+
+  // Origen de cada remisión (OT y placa): va en la nota de la factura y en
+  // cada línea, para que el cliente sepa a qué vehículo/orden corresponde.
+  const orders = await WorkOrder.findAll({
+    where: { tenant_id: tenantId, sale_id: { [Op.in]: ids } },
+    attributes: ['sale_id', 'order_number'],
+  });
+  const orderBySale = new Map(orders.map((o) => [o.sale_id, o.order_number]));
+  const originOf = (r) => [
+    `Remisión ${r.sale_number}`,
+    orderBySale.get(r.id) ? (/^OT/i.test(orderBySale.get(r.id)) ? orderBySale.get(r.id) : `OT ${orderBySale.get(r.id)}`) : null,
+    r.vehicle_plate ? `Placa ${r.vehicle_plate}` : null,
+  ].filter(Boolean).join(' · ');
+  const defaultNotes = `Factura de las remisiones: ${remisiones.map((r) => originOf(r).replace(/^Remisión /, '')).join('; ')}`;
+  // Vehículo y técnico de la factura solo si son los mismos en todas.
+  const common = (field) => {
+    const values = [...new Set(remisiones.map((r) => r[field] || null))];
+    return values.length === 1 ? values[0] : null;
+  };
+  const commonPlate = common('vehicle_plate');
+  const vehicleFields = commonPlate
+    ? Object.fromEntries(['vehicle_plate', 'vehicle_brand', 'vehicle_model', 'vehicle_year', 'vehicle_color'].map((f) => [f, first[f] || null]))
+    : {};
+  const commonTechnician = common('technician_id');
 
   const transaction = await sequelize.transaction();
   let invoice;
@@ -338,7 +370,11 @@ async function consolidateRemisiones({ saleIds, tenantId, userId, notes }) {
       // (que lee payment_history) los contaría dos veces.
       payment_history: [],
       dian_status: 'pending',
-      notes: notes || `Factura de las remisiones ${remisionNumbers.join(', ')}`,
+      ...vehicleFields,
+      technician_id: commonTechnician,
+      technician_name: commonTechnician ? first.technician_name : null,
+      notes: notes ? `${notes}
+${defaultNotes}` : defaultNotes,
       converted_to_invoice_at: new Date(),
       converted_to_invoice_by: userId,
       created_by: userId,
@@ -354,7 +390,7 @@ async function consolidateRemisiones({ saleIds, tenantId, userId, notes }) {
       await SaleItem.create({
         ...data,
         sale_id: invoice.id,
-        notes: [data.notes, `Remisión ${remisiones.find((r) => r.id === item.sale_id).sale_number}`].filter(Boolean).join(' · '),
+        notes: [data.notes, originOf(remisiones.find((r) => r.id === item.sale_id))].filter(Boolean).join(' · '),
       }, { transaction });
     }
 
@@ -614,7 +650,11 @@ async function revertInvoicing({ saleId, tenantId, userId }) {
 
 module.exports = {
   FEATURE_KEY,
+  INVOICEABLE_STATUSES,
   isEnabled,
+  loadTenantWithFeature,
+  remisionBlockers,
+  requireActiveResolution,
   isCurrentMonth,
   checkVehicleData,
   loadDianReadyCustomer,

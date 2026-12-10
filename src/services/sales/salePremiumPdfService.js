@@ -369,10 +369,14 @@ async function generatePremiumSalePDFBuffer(sale, tenant, { downloadImage, drawD
     const descX = COL.desc[0] + 4 + (component ? 10 : 0);
     const descW = COL.desc[1] - 8 - (component ? 10 : 0);
     const disc = n(item.discount_percentage);
-    const sub = [tag, disc ? `Desc. ${disc}%` : null].filter(Boolean).join('  ·  ');
+    // Factura que agrupa remisiones: cada línea dice de qué remisión/OT/placa viene.
+    const origin = sale.is_consolidated_invoice && item.notes ? item.notes : null;
+    const sub = [tag, disc ? `Desc. ${disc}%` : null, origin].filter(Boolean).join('  ·  ');
+    doc.font('Helvetica').fontSize(7);
+    const subH = doc.heightOfString(sub, { width: descW });
     doc.font('Helvetica-Bold').fontSize(9.2);
     const nameH = doc.heightOfString(name, { width: descW });
-    const rowH = Math.max(30, nameH + 22);
+    const rowH = Math.max(30, nameH + 14 + subH);
     if (ensure(rowH)) drawHead();
 
     lineNo += 1;

@@ -2679,7 +2679,12 @@ async function respondQuoteRequestBody({ orderId, quoteRequestId, approvals, app
 
 // ── GENERATE REMISION ─────────────────────────────────────────────────────────
 
-const generateSale = async (req, res) => {
+// Núcleo del cierre de una OT con remisión o factura. Recibe un objeto con
+// la forma de un request ({ params: { id }, user, branch_id, body }) y
+// devuelve { status, body } en vez de responder: así lo reutiliza la
+// facturación de varias OT en una sola factura (pendingBilling.service.js).
+async function generateSaleCore(req) {
+  const reply = (status, body) => ({ status, body });
   const transaction = await sequelize.transaction();
   try {
     const tenant_id = req.user.tenant_id;
@@ -2695,15 +2700,15 @@ const generateSale = async (req, res) => {
       transaction,
     });
 
-    if (!order) { await transaction.rollback(); return res.status(404).json({ success: false, message: 'Orden no encontrada' }); }
-    if (order.sale_id) { await transaction.rollback(); return res.status(400).json({ success: false, message: 'Esta OT ya tiene un documento generado' }); }
+    if (!order) { await transaction.rollback(); return reply(404, { success: false, message: 'Orden no encontrada' }); }
+    if (order.sale_id) { await transaction.rollback(); return reply(400, { success: false, message: 'Esta OT ya tiene un documento generado' }); }
     if (!['listo', 'entregado'].includes(order.status)) {
       await transaction.rollback();
-      return res.status(400).json({ success: false, message: 'La OT debe estar en estado "listo" para generar el documento' });
+      return reply(400, { success: false, message: 'La OT debe estar en estado "listo" para generar el documento' });
     }
     if (!order.items || order.items.length === 0) {
       await transaction.rollback();
-      return res.status(400).json({ success: false, message: 'La OT no tiene ítems' });
+      return reply(400, { success: false, message: 'La OT no tiene ítems' });
     }
 
     // Solo los ítems 'aprobado' se facturan -- uno 'rechazado' no se cobra y uno
@@ -2714,14 +2719,14 @@ const generateSale = async (req, res) => {
     const billableItems = order.items.filter(i => (i.approval_status || 'aprobado') === 'aprobado');
     if (billableItems.length === 0) {
       await transaction.rollback();
-      return res.status(400).json({ success: false, message: 'La OT no tiene ítems aprobados para facturar' });
+      return reply(400, { success: false, message: 'La OT no tiene ítems aprobados para facturar' });
     }
 
     // Tipo de documento: factura o remisión (el frontend pregunta al usuario)
     const { document_type = 'remision' } = req.body;
     if (!['factura', 'remision'].includes(document_type)) {
       await transaction.rollback();
-      return res.status(400).json({ success: false, message: 'document_type debe ser "factura" o "remision"' });
+      return reply(400, { success: false, message: 'document_type debe ser "factura" o "remision"' });
     }
 
     // Si se va a facturar, el cliente debe tener ciudad DIVIPOLA y tipo de
@@ -2739,7 +2744,7 @@ const generateSale = async (req, res) => {
       });
       if (!ready) {
         await transaction.rollback();
-        return res.status(422).json({
+        return reply(422, {
           success: false,
           code: 'DIAN_CUSTOMER_INCOMPLETE',
           message: `No se puede facturar: falta ${missing.map(m => m.label).join(', ')} en la ficha del cliente. Complétala e intenta de nuevo.`,
@@ -2774,7 +2779,7 @@ const generateSale = async (req, res) => {
       });
       if (!resolution) {
         await transaction.rollback();
-        return res.status(400).json({ success: false, message: 'No hay resolución DIAN activa para generar facturas. Configure la resolución en ajustes DIAN.' });
+        return reply(400, { success: false, message: 'No hay resolución DIAN activa para generar facturas. Configure la resolución en ajustes DIAN.' });
       }
       // Siguiente provisional libre: otra factura aún sin enviar puede tener
       // ya este mismo número (ver nextFreeSaleNumber).
@@ -2823,7 +2828,7 @@ const generateSale = async (req, res) => {
     if (aiu) {
       if (saleDiscount > 0) {
         await transaction.rollback();
-        return res.status(400).json({ success: false, message: 'Una factura AIU no admite el descuento general de la OT: quítelo o aplíquelo en los ítems' });
+        return reply(400, { success: false, message: 'Una factura AIU no admite el descuento general de la OT: quítelo o aplíquelo en los ítems' });
       }
       aiuResult = aiuService.applyAiu(saleLines, aiu);
       saleSubtotal = aiuResult.subtotal;
@@ -3015,7 +3020,7 @@ const generateSale = async (req, res) => {
             const { getEquivalentsWithStock } = require('../../utils/equivalenceHelper');
             const alternatives = await getEquivalentsWithStock(product.id, tenant_id);
             await transaction.rollback();
-            return res.status(400).json({
+            return reply(400, {
               success: false,
               message: `Stock insuficiente para ${product.name}: disponible ${disponible}, solicitado ${solicitado}`,
               alternatives,
@@ -3095,17 +3100,23 @@ const generateSale = async (req, res) => {
       });
     }
 
-    res.status(201).json({
+    return reply(201, {
       success: true,
       message: document_type === 'factura' ? 'Factura generada; se está enviando a la DIAN' : 'Remisión generada exitosamente',
       data: { sale_id: sale.id, sale_number: sale.sale_number, total_amount: sale.total_amount },
     });
   } catch (error) {
-    await transaction.rollback();
+    if (!transaction.finished) await transaction.rollback();
     logger.error('Error generando remisión desde OT:', error);
-    res.status(500).json({ success: false, message: 'Error al generar la remisión' });
+    return reply(500, { success: false, message: 'Error al generar la remisión' });
   }
+}
+
+const generateSale = async (req, res) => {
+  const result = await generateSaleCore(req);
+  res.status(result.status).json(result.body);
 };
+
 
 // ── UPLOAD PHOTOS ─────────────────────────────────────────────────────────────
 
@@ -4108,4 +4119,4 @@ const sendWhatsApp = async (req, res) => {
     res.status(error.status || 500).json({ success: false, message: error.message || 'Error al generar enlace de WhatsApp' });
   }
 }
-module.exports = { list, getById, create, update, changeStatus, revertStatus, addItem, updateItem, removeItem, addCombo, updateCombo, removeCombo, generateSale, uploadPhotos, deletePhoto, productivity, generatePDF, updateChecklist, getReport, generateShareToken, getPublicOrder, sendWhatsApp, registerPayment, getPaymentHistory, sendQuoteRequest, resendQuoteRequest, applyApprovedItems, respondQuoteRequest, getPendingQuoteNotifications, markQuoteNotificationSeen, markAllQuoteNotificationsSeen, getWorkshopQuotes, listWorkshopQuoteRows, listDiagnosisMarks, addDiagnosisMark, updateDiagnosisMark, removeDiagnosisMark, generateItemsFromMarks, convertQuoteToWorkOrder, quickCreate };
+module.exports = { list, getById, create, update, changeStatus, revertStatus, addItem, updateItem, removeItem, addCombo, updateCombo, removeCombo, generateSale, generateSaleCore, uploadPhotos, deletePhoto, productivity, generatePDF, updateChecklist, getReport, generateShareToken, getPublicOrder, sendWhatsApp, registerPayment, getPaymentHistory, sendQuoteRequest, resendQuoteRequest, applyApprovedItems, respondQuoteRequest, getPendingQuoteNotifications, markQuoteNotificationSeen, markAllQuoteNotificationsSeen, getWorkshopQuotes, listWorkshopQuoteRows, listDiagnosisMarks, addDiagnosisMark, updateDiagnosisMark, removeDiagnosisMark, generateItemsFromMarks, convertQuoteToWorkOrder, quickCreate };

@@ -23,6 +23,12 @@ router.post('/recurring/:id/run', recurringStaff, recurring.runNow);
 // Cotizaciones de Ventas + Taller en un solo listado paginado
 router.get('/quotes', require('../controllers/sales/quotes.controller').list);
 
+// Pendientes por facturar (OT listas + remisiones del mes) y facturación de
+// varios documentos del mismo cliente en una sola factura. Antes de /:id.
+router.get('/pending-billing/customers', salesController.pendingBillingCustomers);
+router.get('/pending-billing', salesController.pendingBilling);
+router.post('/bill-pending', salesController.billPending);
+
 // CRUD de ventas
 router.get('/',    salesController.getAll);
 router.get('/:id', salesController.getById);

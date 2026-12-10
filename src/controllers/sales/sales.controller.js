@@ -3020,6 +3020,57 @@ const consolidateInvoice = async (req, res) => {
   }
 };
 
+// GET /sales/pending-billing?customer_id= -- OT listas sin documento y
+// remisiones del mes sin facturar del cliente (services/sales/pendingBilling.service.js)
+const pendingBilling = async (req, res) => {
+  try {
+    const { listPendingForCustomer } = require('../../services/sales/pendingBilling.service');
+    const data = await listPendingForCustomer({ tenantId: req.tenant_id, customerId: req.query.customer_id, branchId: req.branch_id || null });
+    res.json({ success: true, data });
+  } catch (error) {
+    invoicingErrorResponse(res, error, 'Error consultando los pendientes por facturar');
+  }
+};
+
+// GET /sales/pending-billing/customers -- clientes con pendientes por facturar
+const pendingBillingCustomers = async (req, res) => {
+  try {
+    const { listCustomersWithPending } = require('../../services/sales/pendingBilling.service');
+    res.json({ success: true, data: await listCustomersWithPending({ tenantId: req.tenant_id }) });
+  } catch (error) {
+    invoicingErrorResponse(res, error, 'Error consultando los clientes con pendientes por facturar');
+  }
+};
+
+// POST /sales/bill-pending { work_order_ids, sale_ids, notes, credit_days } --
+// cierra las OT con remisión y agrupa todo en una sola factura electrónica.
+const billPending = async (req, res) => {
+  try {
+    const userId = req.user_id || req.user?.id;
+    const { billPending: run } = require('../../services/sales/pendingBilling.service');
+    const result = await run({
+      tenantId: req.tenant_id,
+      user: req.user,
+      branchId: req.branch_id || null,
+      workOrderIds: req.body?.work_order_ids,
+      saleIds: req.body?.sale_ids,
+      notes: req.body?.notes,
+      creditDays: req.body?.credit_days,
+    });
+    await audit({
+      tenant_id: req.tenant_id, user_id: userId, action: 'BILL_PENDING_CONSOLIDATED_INVOICE',
+      entity: 'sale', entity_id: result.sale_id, changes: result, req,
+    });
+    res.status(201).json({
+      success: true,
+      message: `Factura ${result.sale_number} creada con ${result.remision_numbers.length} documentos. Se está enviando a la DIAN.`,
+      data: result,
+    });
+  } catch (error) {
+    invoicingErrorResponse(res, error, 'Error facturando los documentos seleccionados');
+  }
+};
+
 // POST /sales/:id/revert-invoicing -- solo si la DIAN la rechazó o falló el envío
 const revertInvoicing = async (req, res) => {
   try {
@@ -3077,6 +3128,9 @@ module.exports = {
   registerRetentions,
   convertToInvoice,
   consolidateInvoice,
+  pendingBilling,
+  pendingBillingCustomers,
+  billPending,
   revertInvoicing,
   annulConsolidated,
   delete: deleteById,
