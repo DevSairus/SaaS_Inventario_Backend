@@ -169,6 +169,26 @@ async function setIdentityPassword(user, passwordHash, { transaction } = {}) {
   );
 }
 
+/**
+ * Corrige el correo de la persona en TODAS sus empresas (el correo es su
+ * usuario de ingreso, igual en todas sus filas). Lanza 400/409. Devuelve el
+ * correo normalizado.
+ */
+async function changeIdentityEmail(user, newEmail, { transaction } = {}) {
+  const email = normEmail(newEmail);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw httpError(400, 'El email no es válido', 'EMAIL_INVALID');
+  const identityId = user.identity_id || user.id;
+  const mine = { [Op.or]: [{ identity_id: identityId }, { id: user.id }] };
+  const taken = await User.findOne({
+    where: { [Op.and]: [emailWhere(email), { [Op.not]: mine }] },
+    attributes: ['id'],
+    transaction,
+  });
+  if (taken) throw httpError(409, 'El email ya está registrado', 'EMAIL_EXISTS');
+  await User.update({ email }, { where: mine, transaction, validate: false });
+  return email;
+}
+
 /** Nombre y teléfono de la persona, iguales en todas sus empresas. */
 async function syncIdentityProfile(user, fields) {
   if (!user?.identity_id) return;
@@ -261,6 +281,7 @@ module.exports = {
   signSelectionToken,
   verifySelectionToken,
   assertEmailAvailable,
+  changeIdentityEmail,
   hasOtherAccounts,
   setIdentityPassword,
   syncIdentityProfile,

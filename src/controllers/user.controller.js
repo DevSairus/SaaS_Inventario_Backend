@@ -669,6 +669,28 @@ const updateUser = async (req, res) => {
       }
     }
 
+    // Corregir el correo de alguien que ya entra al sistema. El correo es su
+    // usuario de ingreso en todas sus empresas, así que se cambia en todas;
+    // por eso, si también trabaja en otras empresas, solo lo hace soporte de
+    // Pitbox (un admin de una empresa no puede cambiar cómo entra a las demás).
+    let newEmail = null;
+    const wantsEmail = email !== undefined && email !== null && String(email).trim() !== ''
+      && updateData.email === undefined && user.has_system_access
+      && String(email).toLowerCase().trim() !== String(user.email || '').toLowerCase();
+    if (wantsEmail) {
+      if (!['admin', 'super_admin'].includes(req.user.role)) {
+        return res.status(403).json({ success: false, message: 'No tienes permiso para cambiar el correo de este usuario' });
+      }
+      if (req.user.role !== 'super_admin' && await identity.hasOtherAccounts(user)) {
+        return res.status(403).json({
+          success: false,
+          code: 'SHARED_IDENTITY',
+          message: 'Esta persona también trabaja en otras empresas: el cambio de correo lo hace soporte de Pitbox.',
+        });
+      }
+      newEmail = String(email).toLowerCase().trim();
+    }
+
     if (['admin', 'super_admin'].includes(req.user.role)) {
       if (is_active !== undefined) {
         updateData.is_active = is_active;
@@ -691,7 +713,20 @@ const updateUser = async (req, res) => {
       }
     }
 
-    await user.update(updateData);
+    const oldEmail = user.email;
+    await User.sequelize.transaction(async (transaction) => {
+      if (newEmail) {
+        updateData.email = await identity.changeIdentityEmail(user, newEmail, { transaction });
+      }
+      await user.update(updateData, { transaction });
+    });
+
+    if (newEmail) {
+      setImmediate(() => audit({
+        tenant_id: req.tenant_id || user.tenant_id, user_id: req.user.id, action: 'CHANGE_USER_EMAIL', entity: 'user', entity_id: user.id,
+        changes: { from: oldEmail, to: user.email }, req,
+      }));
+    }
 
     const userResponse = user.toJSON();
     delete userResponse.password_hash;
@@ -710,6 +745,7 @@ const updateUser = async (req, res) => {
         message: 'El email ya está registrado',
       });
     }
+    if (error.status) return res.status(error.status).json({ success: false, code: error.code, message: error.message });
     console.error('Error actualizando usuario:', error);
     res.status(500).json({
       success: false,
