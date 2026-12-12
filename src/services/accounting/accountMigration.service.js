@@ -59,8 +59,9 @@ function validateRange(dateFrom, dateTo) {
 
 // Filtro común de líneas: cuenta origen, rango, estados según el modo y
 // filtros opcionales de tercero/sede.
-function linesWhere({ mode, thirdPartyId, branchId }) {
-  const statuses = mode === 'direct' ? `('draft', 'posted')` : `('posted')`;
+// onlyDraft (uso interno, importación del plan): solo borradores.
+function linesWhere({ mode, thirdPartyId, branchId, onlyDraft }) {
+  const statuses = onlyDraft ? `('draft')` : mode === 'direct' ? `('draft', 'posted')` : `('posted')`;
   let sql = `
     l.account_id = :fromAccountId
     AND e.tenant_id = :tenantId
@@ -113,7 +114,7 @@ async function thirdPartiesForAccount(tenantId, { accountId, dateFrom, dateTo, m
  * Lo que se movería, agrupado por sede y tercero, más las advertencias.
  */
 async function previewMigration(tenantId, params, transaction) {
-  const { mode = 'reclassification', fromAccountId, toAccountId, dateFrom, dateTo, thirdPartyId, branchId } = params;
+  const { mode = 'reclassification', fromAccountId, toAccountId, dateFrom, dateTo, thirdPartyId, branchId, onlyDraft } = params;
   if (!MODES.includes(mode)) throw badRequest(`Modo inválido: ${mode}`);
   validateRange(dateFrom, dateTo);
   const { from, to } = await loadAccounts(tenantId, fromAccountId, toAccountId, transaction);
@@ -127,7 +128,7 @@ async function previewMigration(tenantId, params, transaction) {
             COALESCE(SUM(l.credit), 0) AS credit
      FROM "${schema}"."journal_entry_lines" l
      JOIN "${schema}"."journal_entries" e ON e.id = l.entry_id
-     WHERE ${linesWhere({ mode, thirdPartyId, branchId })}
+     WHERE ${linesWhere({ mode, thirdPartyId, branchId, onlyDraft })}
      GROUP BY e.branch_id, l.third_party_id
      ORDER BY e.branch_id NULLS FIRST, l.third_party_id NULLS FIRST`,
     { replacements, type: QueryTypes.SELECT, transaction }
@@ -139,7 +140,7 @@ async function previewMigration(tenantId, params, transaction) {
      FROM "${schema}"."journal_entry_lines" l
      JOIN "${schema}"."journal_entries" e ON e.id = l.entry_id
      JOIN "${schema}"."fiscal_periods" p ON p.id = e.period_id
-     WHERE ${linesWhere({ mode, thirdPartyId, branchId })} AND p.status = 'closed'
+     WHERE ${linesWhere({ mode, thirdPartyId, branchId, onlyDraft })} AND p.status = 'closed'
      ORDER BY p.year, p.month`,
     { replacements, type: QueryTypes.SELECT, transaction }
   );
@@ -206,13 +207,15 @@ async function repointMappings(tenantId, fromAccountId, toAccountId, userId, tra
 
 /**
  * Ejecuta la migración. Devuelve el registro de bitácora (AccountMigration).
+ * Con outerTransaction corre dentro de ella (importación del plan de cuentas)
+ * y no hace commit ni rollback.
  */
-async function executeMigration(tenantId, params, userId) {
+async function executeMigration(tenantId, params, userId, outerTransaction = null) {
   const { AccountMigration, JournalEntry } = require('../../models');
-  const { mode = 'reclassification', fromAccountId, toAccountId, dateFrom, dateTo, thirdPartyId, branchId, reason, updateMappings } = params;
+  const { mode = 'reclassification', fromAccountId, toAccountId, dateFrom, dateTo, thirdPartyId, branchId, onlyDraft, reason, updateMappings } = params;
   if (!reason || !String(reason).trim()) throw badRequest('El motivo es obligatorio');
 
-  const t = await sequelize.transaction();
+  const t = outerTransaction || await sequelize.transaction();
   try {
     const preview = await previewMigration(tenantId, params, t);
     if (!preview.rows.length) throw badRequest('No hay movimientos para migrar con esos filtros');
@@ -229,7 +232,7 @@ async function executeMigration(tenantId, params, userId) {
         `UPDATE "${schema}"."journal_entry_lines" AS l
          SET account_id = :toAccountId
          FROM "${schema}"."journal_entries" e
-         WHERE e.id = l.entry_id AND ${linesWhere({ mode, thirdPartyId, branchId })}
+         WHERE e.id = l.entry_id AND ${linesWhere({ mode, thirdPartyId, branchId, onlyDraft })}
          RETURNING l.id`,
         {
           replacements: { tenantId, fromAccountId, toAccountId, dateFrom, dateTo, thirdPartyId: thirdPartyId || null, branchId: branchId || null },
@@ -285,7 +288,7 @@ async function executeMigration(tenantId, params, userId) {
       to_account_id: to.id,
       date_from: dateFrom,
       date_to: dateTo,
-      filters: { third_party_id: thirdPartyId || null, branch_id: branchId || null, entry_date: mode === 'reclassification' ? (params.entryDate || dateTo) : null },
+      filters: { third_party_id: thirdPartyId || null, branch_id: branchId || null, ...(onlyDraft ? { only_draft: true } : {}), entry_date: mode === 'reclassification' ? (params.entryDate || dateTo) : null },
       lines_count: preview.totals.lines_count,
       total_debit: preview.totals.debit,
       total_credit: preview.totals.credit,
@@ -301,12 +304,12 @@ async function executeMigration(tenantId, params, userId) {
       await JournalEntry.update({ source_id: log.id }, { where: { id: entryIds }, transaction: t });
     }
 
-    await t.commit();
+    if (!outerTransaction) await t.commit();
     return log;
   } catch (error) {
-    await t.rollback();
+    if (!outerTransaction) await t.rollback();
     throw error;
   }
 }
 
-module.exports = { MODES, previewMigration, executeMigration, thirdPartiesForAccount };
+module.exports = { MODES, previewMigration, executeMigration, thirdPartiesForAccount, repointMappings };
